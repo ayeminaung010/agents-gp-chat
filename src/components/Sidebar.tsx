@@ -2,10 +2,12 @@
 
 import { Agent, PROVIDER_COLORS } from "../data/agents";
 import { User } from "../store/auth";
+import type { ExternalAgent } from "../store/rooms";
 import type { TurnPhase } from "../App";
 
 interface SidebarProps {
   agents: Agent[];
+  externalAgents?: ExternalAgent[];
   typingAgents: Map<string, TurnPhase>;
   activeAgents: Set<string>;
   scores: Record<string, number>;
@@ -18,6 +20,7 @@ interface SidebarProps {
 
 export default function Sidebar({
   agents,
+  externalAgents = [],
   typingAgents,
   activeAgents,
   scores,
@@ -28,6 +31,7 @@ export default function Sidebar({
   onCollapse,
 }: SidebarProps) {
   const maxScore = Math.max(...Object.values(scores), 1);
+  const onlineExternalCount = externalAgents.filter((a) => a.status === "online").length;
 
   return (
     <aside
@@ -67,6 +71,7 @@ export default function Sidebar({
             style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace" }}
           >
             {activeAgents.size}/{agents.length} active
+            {onlineExternalCount > 0 ? ` · +${onlineExternalCount} MCP` : ""}
           </div>
         </div>
         <button
@@ -205,6 +210,106 @@ export default function Sidebar({
             </button>
           );
         })}
+
+        {externalAgents.length > 0 && (
+          <>
+            <div
+              className="px-3 pt-4 pb-2 text-sm font-semibold uppercase tracking-widest flex items-center justify-between"
+              style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 12 }}
+            >
+              <span>MCP Agents</span>
+              <span style={{ fontSize: 10, opacity: 0.7 }}>{onlineExternalCount} online</span>
+            </div>
+            {externalAgents.map((agent) => {
+              const isOnline = agent.status === "online";
+              const msgs = messageCount[agent.id] || 0;
+              const score = scores[agent.id] || 0;
+              const scorePct = maxScore > 0 ? (score / maxScore) * 100 : 0;
+
+              return (
+                <div
+                  key={agent.id}
+                  className="px-3 py-2.5 rounded-lg mx-1"
+                  style={{
+                    width: "calc(100% - 8px)",
+                    background: isOnline ? "var(--muted)" : "transparent",
+                    border: isOnline ? `1px solid ${agent.color}30` : "1px solid transparent",
+                    opacity: isOnline ? 1 : 0.6,
+                  }}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <div
+                      className="relative flex items-center justify-center rounded-lg text-base flex-shrink-0"
+                      style={{
+                        width: 38,
+                        height: 38,
+                        background: `${agent.color}18`,
+                        border: `1.5px solid ${agent.color}40`,
+                        fontSize: 18,
+                      }}
+                    >
+                      {agent.emoji}
+                      <div
+                        className="absolute rounded-full"
+                        style={{
+                          width: 7,
+                          height: 7,
+                          bottom: -2,
+                          right: -2,
+                          background: isOnline ? "#10b981" : "var(--border)",
+                          border: "1.5px solid var(--card)",
+                        }}
+                      />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center justify-between">
+                        <span
+                          className="text-base font-medium truncate"
+                          style={{
+                            color: isOnline ? "var(--foreground)" : "var(--muted-foreground)",
+                            fontFamily: "'Outfit', sans-serif",
+                          }}
+                        >
+                          {agent.name}
+                        </span>
+                        {msgs > 0 && (
+                          <span
+                            className="text-sm rounded-full px-1.5"
+                            style={{
+                              background: `${agent.color}22`,
+                              color: agent.color,
+                              fontFamily: "'JetBrains Mono', monospace",
+                              fontSize: 12,
+                            }}
+                          >
+                            {msgs}
+                          </span>
+                        )}
+                      </div>
+                      <div
+                        className="text-sm truncate mt-0.5"
+                        style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 12 }}
+                      >
+                        {agent.clientName} · {isOnline ? "joined" : "left"}
+                      </div>
+                      {score > 0 && (
+                        <div
+                          className="mt-1.5 rounded-full overflow-hidden"
+                          style={{ height: 2, background: "var(--border)" }}
+                        >
+                          <div
+                            className="h-full rounded-full bar-fill"
+                            style={{ width: `${scorePct}%`, background: agent.color }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </>
+        )}
       </div>
 
       {/* Provider legend */}

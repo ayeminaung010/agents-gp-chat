@@ -15,16 +15,38 @@
 import { supabaseBrowser } from "../lib/supabase/client";
 import { Message } from "../components/MessageBubble";
 import { Topic } from "../data/topics";
+import { Agent } from "../data/agents";
 import { normaliseReactions, type Reactions } from "../data/reactions";
 import { USER_ID } from "../lib/debate";
+
+export interface ExternalAgent extends Agent {
+  isExternal: true;
+  status: "online" | "left";
+  clientName: string;
+  joinedAt: Date;
+}
 
 export interface StoredRoom {
   id: string;
   topic: Topic | null;
   messages: Message[];
+  externalAgents: ExternalAgent[];
   contextLimit: number;
   autoCompact: boolean;
   createdAt: Date;
+}
+
+interface RoomAgentRow {
+  room_id: string;
+  agent_id: string;
+  name: string;
+  emoji: string;
+  color: string;
+  tagline: string;
+  debate_style: string;
+  client_name: string;
+  status: "online" | "left";
+  joined_at: string;
 }
 
 interface MessageRow {
@@ -72,6 +94,25 @@ function toMessage(row: MessageRow): Message {
   };
 }
 
+function toExternalAgent(row: RoomAgentRow): ExternalAgent {
+  return {
+    id: row.agent_id,
+    name: row.name,
+    model: row.client_name || "MCP",
+    providerId: "mcp",
+    provider: row.client_name || "MCP",
+    color: row.color || "#8b5cf6",
+    glowClass: "glow-violet",
+    emoji: row.emoji || "🔌",
+    tagline: row.tagline || "External MCP Agent",
+    debateStyle: row.debate_style || "Joins conversations over MCP",
+    isExternal: true,
+    status: row.status === "left" ? "left" : "online",
+    clientName: row.client_name || "MCP",
+    joinedAt: new Date(row.joined_at),
+  };
+}
+
 /** All of the signed-in user's rooms, oldest first, with their transcripts. */
 export async function loadRooms(): Promise<StoredRoom[]> {
   const supabase = supabaseBrowser();
@@ -86,15 +127,22 @@ export async function loadRooms(): Promise<StoredRoom[]> {
   const ids = (roomRows as RoomRow[]).map((r) => r.id);
   if (ids.length === 0) return [];
 
-  // One query for every transcript, rather than one per room.
-  const { data: messageRows } = await supabase
-    .from("messages")
-    .select("id, room_id, seq, agent_id, content, reply_to_agent, reactions, is_pinned, created_at")
-    .in("room_id", ids)
-    // Superseded messages are kept for the record but are not part of the
-    // live transcript.
-    .is("superseded_by", null)
-    .order("seq", { ascending: true });
+  // One query for every transcript and one for external MCP agents.
+  const [{ data: messageRows }, { data: agentRows }] = await Promise.all([
+    supabase
+      .from("messages")
+      .select("id, room_id, seq, agent_id, content, reply_to_agent, reactions, is_pinned, created_at")
+      .in("room_id", ids)
+      // Superseded messages are kept for the record but are not part of the
+      // live transcript.
+      .is("superseded_by", null)
+      .order("seq", { ascending: true }),
+    supabase
+      .from("room_agents")
+      .select("room_id, agent_id, name, emoji, color, tagline, debate_style, client_name, status, joined_at")
+      .in("room_id", ids)
+      .order("joined_at", { ascending: true }),
+  ]);
 
   const byRoom = new Map<string, Message[]>();
   for (const row of (messageRows ?? []) as (MessageRow & { room_id: string })[]) {
@@ -103,10 +151,18 @@ export async function loadRooms(): Promise<StoredRoom[]> {
     byRoom.set(row.room_id, list);
   }
 
+  const agentsByRoom = new Map<string, ExternalAgent[]>();
+  for (const row of (agentRows ?? []) as RoomAgentRow[]) {
+    const list = agentsByRoom.get(row.room_id) ?? [];
+    list.push(toExternalAgent(row));
+    agentsByRoom.set(row.room_id, list);
+  }
+
   return (roomRows as RoomRow[]).map((row) => ({
     id: row.id,
     topic: toTopic(row),
     messages: byRoom.get(row.id) ?? [],
+    externalAgents: agentsByRoom.get(row.id) ?? [],
     contextLimit: row.context_limit,
     autoCompact: row.auto_compact,
     createdAt: new Date(row.created_at),
@@ -137,6 +193,7 @@ export async function createRoomRow(topic: Topic | null, contextLimit: number): 
     id: row.id,
     topic: toTopic(row),
     messages: [],
+    externalAgents: [],
     contextLimit: row.context_limit,
     autoCompact: row.auto_compact,
     createdAt: new Date(row.created_at),
@@ -275,5 +332,107 @@ export async function compactRoomMessages(
     timestamp: new Date(),
     reactions: {},
     isPinned: false,
+  };
+}
+
+export interface RoomRealtimeHandlers {
+  onMessageInsert: (roomId: string, message: Message) => void;
+  onMessageUpdate: (roomId: string, message: Message) => void;
+  onExternalAgentUpsert: (roomId: string, agent: ExternalAgent) => void;
+  onExternalAgentDelete: (roomId: string, agentId: string) => void;
+  onRoomInsert: (room: StoredRoom) => void;
+  onRoomUpdate: (roomId: string, patch: { topic: Topic | null; contextLimit: number; autoCompact: boolean }) => void;
+}
+
+type RealtimeChangePayload = { new: Record<string, unknown>; old: Record<string, unknown> };
+
+/**
+ * Subscribes to live Supabase Realtime updates for rooms, messages, and
+ * external MCP agents so external agents joining or speaking appear in the UI
+ * immediately without refreshing.
+ */
+export function subscribeToRoomUpdates(handlers: RoomRealtimeHandlers): () => void {
+  const supabase = supabaseBrowser();
+  const channel = supabase
+    .channel("agentchat-live")
+    .on(
+      "postgres_changes",
+      { event: "INSERT", schema: "public", table: "messages" },
+      (payload: RealtimeChangePayload) => {
+        const row = payload.new as unknown as (MessageRow & { room_id?: string; superseded_by?: string | null }) | null;
+        if (!row?.room_id || row.superseded_by) return;
+        handlers.onMessageInsert(row.room_id, toMessage(row));
+      }
+    )
+    .on(
+      "postgres_changes",
+      { event: "UPDATE", schema: "public", table: "messages" },
+      (payload: RealtimeChangePayload) => {
+        const row = payload.new as unknown as (MessageRow & { room_id?: string; superseded_by?: string | null }) | null;
+        if (!row?.room_id || row.superseded_by) return;
+        handlers.onMessageUpdate(row.room_id, toMessage(row));
+      }
+    )
+    .on(
+      "postgres_changes",
+      { event: "INSERT", schema: "public", table: "room_agents" },
+      (payload: RealtimeChangePayload) => {
+        const row = payload.new as unknown as RoomAgentRow | null;
+        if (!row?.room_id || !row.agent_id) return;
+        handlers.onExternalAgentUpsert(row.room_id, toExternalAgent(row));
+      }
+    )
+    .on(
+      "postgres_changes",
+      { event: "UPDATE", schema: "public", table: "room_agents" },
+      (payload: RealtimeChangePayload) => {
+        const row = payload.new as unknown as RoomAgentRow | null;
+        if (!row?.room_id || !row.agent_id) return;
+        handlers.onExternalAgentUpsert(row.room_id, toExternalAgent(row));
+      }
+    )
+    .on(
+      "postgres_changes",
+      { event: "DELETE", schema: "public", table: "room_agents" },
+      (payload: RealtimeChangePayload) => {
+        const row = payload.old as { room_id?: string; agent_id?: string } | null;
+        if (!row?.room_id || !row.agent_id) return;
+        handlers.onExternalAgentDelete(row.room_id, row.agent_id);
+      }
+    )
+    .on(
+      "postgres_changes",
+      { event: "INSERT", schema: "public", table: "rooms" },
+      (payload: RealtimeChangePayload) => {
+        const row = payload.new as unknown as RoomRow | null;
+        if (!row?.id) return;
+        handlers.onRoomInsert({
+          id: row.id,
+          topic: toTopic(row),
+          messages: [],
+          externalAgents: [],
+          contextLimit: row.context_limit,
+          autoCompact: row.auto_compact,
+          createdAt: new Date(row.created_at),
+        });
+      }
+    )
+    .on(
+      "postgres_changes",
+      { event: "UPDATE", schema: "public", table: "rooms" },
+      (payload: RealtimeChangePayload) => {
+        const row = payload.new as unknown as RoomRow | null;
+        if (!row?.id) return;
+        handlers.onRoomUpdate(row.id, {
+          topic: toTopic(row),
+          contextLimit: row.context_limit,
+          autoCompact: row.auto_compact,
+        });
+      }
+    )
+    .subscribe();
+
+  return () => {
+    void supabase.removeChannel(channel);
   };
 }

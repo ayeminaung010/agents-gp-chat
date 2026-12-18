@@ -103,4 +103,5 @@ export const PROVIDER_COLORS: Record<string, string> = {
   OpenCode: "#f43f5e",
   Groq: "#f55036",
   Mistral: "#ff7000",
+  MCP: "#8b5cf6",
 };

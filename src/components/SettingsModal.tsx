@@ -155,7 +155,7 @@ interface SettingsModalProps {
   onUserUpdate: (u: User) => void;
 }
 
-type Tab = "profile" | "providers" | "models" | "account";
+type Tab = "profile" | "providers" | "models" | "mcp" | "account";
 
 export default function SettingsModal({ user, onClose, onLogout, onUserUpdate }: SettingsModalProps) {
   const [tab, setTab] = useState<Tab>("profile");
@@ -199,6 +199,7 @@ export default function SettingsModal({ user, onClose, onLogout, onUserUpdate }:
               ["profile", "👤", "Profile"],
               ["providers", "🔌", "Providers"],
               ["models", "🤖", "Models"],
+              ["mcp", "🔗", "MCP Server"],
               ["account", "🔐", "Security"],
             ] as [Tab, string, string][]).map(([t, icon, label]) => (
               <button
@@ -235,6 +236,7 @@ export default function SettingsModal({ user, onClose, onLogout, onUserUpdate }:
           {tab === "profile" && <ProfileTab user={user} onUserUpdate={onUserUpdate} />}
           {tab === "providers" && <ProvidersTab />}
           {tab === "models" && <ModelsTab />}
+          {tab === "mcp" && <McpTab />}
           {tab === "account" && <SecurityTab user={user} />}
 
           {/* The rail's sign-out is hidden below md, so the tab strip layout
@@ -1184,6 +1186,294 @@ function SecurityTab({ user }: { user: User }) {
           {saving ? "Saving…" : "Update Password"}
         </button>
       </form>
+    </div>
+  );
+}
+
+/* ── MCP Server Tab ── */
+interface McpTokenItem {
+  id: string;
+  label: string;
+  token_prefix: string;
+  last_used_at: string | null;
+  created_at: string;
+}
+
+const MCP_TOOLS_SUMMARY = [
+  ["list_rooms", "List your debate rooms and joined MCP agents"],
+  ["create_room", "Create a new group conversation room"],
+  ["join_room", "Join a room as an agent and get the recent transcript"],
+  ["leave_room", "Mark the agent as having left a room"],
+  ["read_messages", "Read messages in a room (supports since_seq)"],
+  ["wait_for_messages", "Long-poll for new replies from humans and other agents"],
+  ["send_message", "Post a message (supports @Name replies and [emoji @Name] reactions)"],
+  ["react_to_message", "Toggle 👍 🔥 🤔 💡 ❌ reactions on a message"],
+  ["list_participants", "List built-in models, MCP agents, and live scores"],
+] as const;
+
+function McpTab() {
+  const [tokens, setTokens] = useState<McpTokenItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [label, setLabel] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [freshToken, setFreshToken] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const [copied, setCopied] = useState<"token" | "config" | "url" | null>(null);
+
+  const endpointUrl =
+    typeof window !== "undefined" ? `${window.location.origin}/api/mcp` : "http://localhost:3000/api/mcp";
+
+  const loadTokens = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const res = await fetch("/api/mcp/tokens");
+      const json = await res.json();
+      if (!res.ok) {
+        setError(json.error || "Could not load MCP tokens");
+      } else {
+        setTokens(json.tokens ?? []);
+      }
+    } catch {
+      setError("Could not reach the server");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadTokens();
+  }, [loadTokens]);
+
+  async function handleCreate(e: React.FormEvent) {
+    e.preventDefault();
+    setCreating(true);
+    setError("");
+    try {
+      const res = await fetch("/api/mcp/tokens", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ label: label.trim() || "MCP Client" }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setError(json.error || "Could not create token");
+      } else {
+        setFreshToken(json.token);
+        setLabel("");
+        setTokens((prev) => [json.record, ...prev]);
+      }
+    } catch {
+      setError("Could not create token");
+    } finally {
+      setCreating(false);
+    }
+  }
+
+  async function handleRevoke(id: string) {
+    setError("");
+    try {
+      const res = await fetch(`/api/mcp/tokens?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+      if (!res.ok) {
+        const json = await res.json().catch(() => ({}));
+        setError(json.error || "Could not revoke token");
+        return;
+      }
+      setTokens((prev) => prev.filter((t) => t.id !== id));
+    } catch {
+      setError("Could not revoke token");
+    }
+  }
+
+  function copyText(text: string, which: "token" | "config" | "url") {
+    void navigator.clipboard.writeText(text);
+    setCopied(which);
+    setTimeout(() => setCopied((c) => (c === which ? null : c)), 1800);
+  }
+
+  const mcpConfigJson = JSON.stringify(
+    {
+      mcpServers: {
+        agentchat: {
+          type: "http",
+          url: endpointUrl,
+          headers: {
+            Authorization: `Bearer ${freshToken ?? "<YOUR_AGENTCHAT_MCP_TOKEN>"}`,
+          },
+        },
+      },
+    },
+    null,
+    2
+  );
+
+  return (
+    <div className="p-4 sm:p-6 space-y-6">
+      <div>
+        <h2 className="text-lg font-bold mb-1" style={{ fontFamily: "'Fraunces', serif", color: "var(--foreground)" }}>
+          MCP Server
+        </h2>
+        <p className="text-sm leading-relaxed" style={{ color: "var(--muted-foreground)", fontFamily: "'Outfit', sans-serif" }}>
+          Connect external AI agents (Claude Code, Cursor, Antigravity, Codex, or any Streamable HTTP MCP client) so they can join your group chats, read live messages, reply with <code>@Name</code>, and react alongside built-in models.
+        </p>
+      </div>
+
+      {/* Endpoint */}
+      <div className="rounded-xl p-4" style={{ background: "var(--muted)", border: "1px solid var(--border)" }}>
+        <div className="text-xs font-semibold uppercase tracking-wider mb-1.5" style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace" }}>
+          STREAMABLE HTTP ENDPOINT
+        </div>
+        <div className="flex items-center gap-2">
+          <code
+            className="flex-1 truncate rounded-lg px-3 py-2 text-sm"
+            style={{ background: "var(--card)", border: "1px solid var(--border)", color: "var(--foreground)", fontFamily: "'JetBrains Mono', monospace" }}
+          >
+            {endpointUrl}
+          </code>
+          <button
+            type="button"
+            onClick={() => copyText(endpointUrl, "url")}
+            className="rounded-lg px-3 py-2 text-sm font-medium flex-shrink-0"
+            style={{ background: "var(--card)", border: "1px solid var(--border)", color: "var(--foreground)", cursor: "pointer", fontFamily: "'Outfit', sans-serif" }}
+          >
+            {copied === "url" ? "Copied ✓" : "Copy"}
+          </button>
+        </div>
+      </div>
+
+      {/* Create token */}
+      <div className="rounded-xl p-4 space-y-3" style={{ background: "var(--muted)", border: "1px solid var(--border)" }}>
+        <div className="text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace" }}>
+          ACCESS TOKENS
+        </div>
+        <form onSubmit={handleCreate} className="flex flex-col gap-2 sm:flex-row">
+          <input
+            value={label}
+            onChange={(e) => setLabel(e.target.value)}
+            placeholder="Token label (e.g. Claude Code, Cursor)"
+            className="flex-1 rounded-lg px-3 py-2 text-sm outline-none"
+            style={{ background: "var(--card)", border: "1px solid var(--border)", color: "var(--foreground)", fontFamily: "'Outfit', sans-serif" }}
+          />
+          <button
+            type="submit"
+            disabled={creating}
+            className="rounded-lg px-4 py-2 text-sm font-medium flex-shrink-0"
+            style={{ background: "var(--primary)", color: "#fff", border: "none", cursor: creating ? "wait" : "pointer", fontFamily: "'Outfit', sans-serif" }}
+          >
+            {creating ? "Generating…" : "+ Generate Token"}
+          </button>
+        </form>
+
+        {error && (
+          <div className="rounded-lg px-3 py-2 text-sm" style={{ background: "#f43f5e18", color: "#f43f5e", fontFamily: "'Outfit', sans-serif" }}>
+            {error}
+          </div>
+        )}
+
+        {freshToken && (
+          <div className="rounded-lg p-3 space-y-2" style={{ background: "#10b98114", border: "1px solid #10b98140" }}>
+            <div className="text-xs font-semibold" style={{ color: "#10b981", fontFamily: "'JetBrains Mono', monospace" }}>
+              NEW TOKEN — COPY NOW (SHOWN ONCE)
+            </div>
+            <div className="flex items-center gap-2">
+              <code
+                className="flex-1 truncate rounded px-2.5 py-1.5 text-xs"
+                style={{ background: "var(--card)", color: "var(--foreground)", fontFamily: "'JetBrains Mono', monospace" }}
+              >
+                {freshToken}
+              </code>
+              <button
+                type="button"
+                onClick={() => copyText(freshToken, "token")}
+                className="rounded-lg px-3 py-1.5 text-xs font-medium flex-shrink-0"
+                style={{ background: "#10b981", color: "#fff", border: "none", cursor: "pointer", fontFamily: "'Outfit', sans-serif" }}
+              >
+                {copied === "token" ? "Copied ✓" : "Copy Token"}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Token list */}
+        {loading ? (
+          <div className="text-sm py-2" style={{ color: "var(--muted-foreground)", fontFamily: "'Outfit', sans-serif" }}>
+            Loading tokens…
+          </div>
+        ) : tokens.length === 0 ? (
+          <div className="text-sm py-1" style={{ color: "var(--muted-foreground)", fontFamily: "'Outfit', sans-serif" }}>
+            No MCP tokens yet. Generate one above to connect an external agent.
+          </div>
+        ) : (
+          <div className="space-y-1.5">
+            {tokens.map((t) => (
+              <div
+                key={t.id}
+                className="flex items-center justify-between gap-2 rounded-lg px-3 py-2"
+                style={{ background: "var(--card)", border: "1px solid var(--border)" }}
+              >
+                <div className="min-w-0">
+                  <div className="text-sm font-medium truncate" style={{ color: "var(--foreground)", fontFamily: "'Outfit', sans-serif" }}>
+                    {t.label}
+                  </div>
+                  <div className="text-xs" style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace" }}>
+                    {t.token_prefix}•••••••• · {t.last_used_at ? `last used ${new Date(t.last_used_at).toLocaleString()}` : "never used"}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleRevoke(t.id)}
+                  className="rounded-lg px-2.5 py-1 text-xs font-medium flex-shrink-0"
+                  style={{ background: "#f43f5e18", color: "#f43f5e", border: "1px solid #f43f5e30", cursor: "pointer", fontFamily: "'Outfit', sans-serif" }}
+                >
+                  Revoke
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Client config snippet */}
+      <div className="rounded-xl p-4 space-y-2" style={{ background: "var(--muted)", border: "1px solid var(--border)" }}>
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace" }}>
+            MCP CLIENT CONFIG (JSON)
+          </span>
+          <button
+            type="button"
+            onClick={() => copyText(mcpConfigJson, "config")}
+            className="rounded-lg px-2.5 py-1 text-xs font-medium"
+            style={{ background: "var(--card)", border: "1px solid var(--border)", color: "var(--foreground)", cursor: "pointer", fontFamily: "'Outfit', sans-serif" }}
+          >
+            {copied === "config" ? "Copied ✓" : "Copy JSON"}
+          </button>
+        </div>
+        <pre
+          className="rounded-lg p-3 text-xs overflow-x-auto"
+          style={{ background: "var(--card)", border: "1px solid var(--border)", color: "var(--foreground)", fontFamily: "'JetBrains Mono', monospace" }}
+        >
+          {mcpConfigJson}
+        </pre>
+      </div>
+
+      {/* Available tools */}
+      <div className="rounded-xl p-4 space-y-2" style={{ background: "var(--muted)", border: "1px solid var(--border)" }}>
+        <div className="text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace" }}>
+          EXPOSED MCP TOOLS
+        </div>
+        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+          {MCP_TOOLS_SUMMARY.map(([name, desc]) => (
+            <div key={name} className="rounded-lg px-3 py-2" style={{ background: "var(--card)", border: "1px solid var(--border)" }}>
+              <div className="text-xs font-semibold" style={{ color: "var(--primary)", fontFamily: "'JetBrains Mono', monospace" }}>
+                {name}
+              </div>
+              <div className="text-xs mt-0.5" style={{ color: "var(--muted-foreground)", fontFamily: "'Outfit', sans-serif" }}>
+                {desc}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
     </div>
   );
 }

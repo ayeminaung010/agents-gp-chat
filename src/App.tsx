@@ -31,7 +31,9 @@ import {
   loadRooms,
   setMessagePinned,
   setMessageReactions,
+  subscribeToRoomUpdates,
   updateRoomRow,
+  type ExternalAgent,
 } from "./store/rooms";
 import {
   computeScores,
@@ -82,6 +84,7 @@ export interface Room {
   id: string;
   topic: Topic | null;
   messages: Message[];
+  externalAgents: ExternalAgent[];
   isRunning: boolean;
   createdAt: Date;
   unread: number;
@@ -205,6 +208,11 @@ export default function App() {
   // downstream — bubbles, sidebar, prompts, @-addressing — uses this, so a
   // displayed name can never drift from the model behind it.
   const agents = useMemo(() => resolveDisplayAgents(providers, bindings), [providers, bindings]);
+  const activeExternalAgents = activeRoom?.externalAgents ?? [];
+  const roomAgents = useMemo<Agent[]>(
+    () => [...agents, ...activeExternalAgents],
+    [agents, activeExternalAgents]
+  );
 
   useEffect(() => {
     roomsRef.current = rooms;
@@ -230,6 +238,73 @@ export default function App() {
       setRooms(restored);
       setActiveRoomId((current) => current ?? restored[restored.length - 1]?.id ?? null);
     });
+
+    const unsubscribe = subscribeToRoomUpdates({
+      onMessageInsert(roomId, msg) {
+        if (!msg.text.trim()) return;
+        setRooms((prev) =>
+          prev.map((r) => {
+            if (r.id !== roomId) return r;
+            if (r.messages.some((m) => m.id === msg.id)) return r;
+            return { ...r, messages: [...r.messages, msg] };
+          })
+        );
+      },
+      onMessageUpdate(roomId, msg) {
+        setRooms((prev) =>
+          prev.map((r) => {
+            if (r.id !== roomId) return r;
+            const exists = r.messages.some((m) => m.id === msg.id);
+            if (!exists) {
+              if (!msg.text.trim()) return r;
+              return { ...r, messages: [...r.messages, msg] };
+            }
+            return {
+              ...r,
+              messages: r.messages.map((m) => {
+                if (m.id !== msg.id) return m;
+                if (m.isStreaming) return { ...m, reactions: msg.reactions, isPinned: msg.isPinned };
+                return { ...m, ...msg, isStreaming: false };
+              }),
+            };
+          })
+        );
+      },
+      onExternalAgentUpsert(roomId, agent) {
+        setRooms((prev) =>
+          prev.map((r) => {
+            if (r.id !== roomId) return r;
+            const exists = r.externalAgents.some((a) => a.id === agent.id);
+            const externalAgents = exists
+              ? r.externalAgents.map((a) => (a.id === agent.id ? agent : a))
+              : [...r.externalAgents, agent];
+            return { ...r, externalAgents };
+          })
+        );
+      },
+      onExternalAgentDelete(roomId, agentId) {
+        setRooms((prev) =>
+          prev.map((r) => {
+            if (r.id !== roomId) return r;
+            return { ...r, externalAgents: r.externalAgents.filter((a) => a.id !== agentId) };
+          })
+        );
+      },
+      onRoomInsert(stored) {
+        setRooms((prev) => {
+          if (prev.some((r) => r.id === stored.id)) return prev;
+          return [...prev, { ...stored, isRunning: false, unread: 0 }];
+        });
+        setActiveRoomId((current) => current ?? stored.id);
+      },
+      onRoomUpdate(roomId, patch) {
+        setRooms((prev) =>
+          prev.map((r) => (r.id === roomId ? { ...r, ...patch } : r))
+        );
+      },
+    });
+
+    return unsubscribe;
   }, [user?.id]);
 
   useEffect(() => {
@@ -345,6 +420,9 @@ export default function App() {
       const agent = endpoint.agent;
       const room = roomsRef.current.find((r) => r.id === roomId);
       if (!room) return;
+      // Include any external MCP agents currently in the room so built-in
+      // debaters see their names, can @-address them, and can react to them.
+      const fullRoster = [...roster, ...room.externalAgents];
 
       // Reserve the row before the first token so the message has its real
       // database id and its place in the room's sequence.
@@ -369,7 +447,7 @@ export default function App() {
       setTyping(agent.id, "waiting");
       try {
         const final = await streamAgentTurn(
-          { endpoint, topic, roster, messages: room.messages, signal },
+          { endpoint, topic, roster: fullRoster, messages: room.messages, signal },
           (progress) => {
             if (!progress.text) {
               // Still thinking. Reporting *that* is the difference between a
@@ -378,7 +456,7 @@ export default function App() {
               else setTyping(agent.id, progress.isReasoning ? "reasoning" : "waiting");
               return;
             }
-            const { replyTo, body } = parseTurn(progress.text, roster, agent.id);
+            const { replyTo, body } = parseTurn(progress.text, fullRoster, agent.id);
             if (!placed) {
               // Hold the typing indicator until the first token lands, then
               // swap it for the real message bubble.
@@ -400,7 +478,7 @@ export default function App() {
           }
         );
 
-        const parsed = parseTurn(final, roster, agent.id);
+        const parsed = parseTurn(final, fullRoster, agent.id);
         finalText = parsed.body.trim();
         finalReplyTo = parsed.replyTo;
         finalReaction = parsed.reaction;
@@ -695,7 +773,7 @@ export default function App() {
     if (!activeRoom) return;
     const topicTitle = activeRoom.topic?.title ?? "untitled";
     const lines = activeRoom.messages.map((m) => {
-      const agent = agents.find((a) => a.id === m.agentId);
+      const agent = roomAgents.find((a) => a.id === m.agentId);
       const speaker = agent?.name ?? (m.agentId === SYSTEM_ID ? "System" : "User");
       const model = agent ? ` (${bindings[agent.id]?.model ?? agent.model})` : "";
       return `[${m.timestamp.toLocaleTimeString()}] ${speaker}${model}: ${m.text}`;
@@ -775,8 +853,8 @@ export default function App() {
   const messages = activeRoom?.messages ?? [];
   // Scores and counts are read off the transcript, so they always describe
   // what the models actually said in this room.
-  const scores = useMemo(() => (activeRoom ? computeScores(messages) : emptyScores()), [messages, activeRoom]);
-  const messageCount = useMemo(() => (activeRoom ? countMessages(messages) : emptyScores()), [messages, activeRoom]);
+  const scores = useMemo(() => (activeRoom ? computeScores(messages, roomAgents) : emptyScores()), [messages, activeRoom, roomAgents]);
+  const messageCount = useMemo(() => (activeRoom ? countMessages(messages, roomAgents) : emptyScores()), [messages, activeRoom, roomAgents]);
   const pinnedMessages = messages.filter((m) => m.isPinned);
 
   // What each agent is actually wired to right now, for the insights panel.
@@ -792,12 +870,19 @@ export default function App() {
         ready: !("error" in resolved),
       };
     }
+    for (const ext of activeExternalAgents) {
+      rows[ext.id] = {
+        model: ext.clientName,
+        provider: "MCP",
+        ready: ext.status === "online",
+      };
+    }
     return rows;
-  }, [agents, providers, bindings]);
+  }, [agents, activeExternalAgents, providers, bindings]);
 
   function getReplyToInfo(msg: Message) {
     if (!msg.replyTo) return {};
-    const replyAgent = agents.find((a) => a.id === msg.replyTo);
+    const replyAgent = roomAgents.find((a) => a.id === msg.replyTo);
     const replyMsg = [...messages].reverse().find((m) => m.agentId === msg.replyTo && m.id !== msg.id);
     return { replyToAgent: replyAgent, replyToText: replyMsg?.text };
   }
@@ -870,6 +955,7 @@ export default function App() {
   const agentsPanel = (
     <Sidebar
       agents={agents}
+      externalAgents={activeExternalAgents}
       typingAgents={typingAgents}
       activeAgents={activeAgents}
       scores={scores}
@@ -883,7 +969,7 @@ export default function App() {
 
   const insightsPanel = (
     <InsightsPanel
-      agents={agents}
+      agents={roomAgents}
       scores={scores}
       messages={messages}
       pinnedMessages={pinnedMessages}
@@ -919,7 +1005,7 @@ export default function App() {
         <ShareModal
           topic={activeRoom?.topic ?? null}
           messages={messages}
-          roster={agents}
+          roster={roomAgents}
           roomId={activeRoom?.id ?? null}
           onClose={() => setShowShare(false)}
         />
@@ -988,11 +1074,26 @@ export default function App() {
                 </div>
               );
             }
-            const agent = agents.find((a) => a.id === msg.agentId);
+            const agent: Agent | undefined =
+              roomAgents.find((a) => a.id === msg.agentId) ??
+              (msg.agentId.startsWith("mcp:")
+                ? {
+                    id: msg.agentId,
+                    name: msg.agentId.slice(4),
+                    model: "MCP",
+                    providerId: "mcp",
+                    provider: "MCP",
+                    color: "#8b5cf6",
+                    glowClass: "glow-violet",
+                    emoji: "🔌",
+                    tagline: "External MCP Agent",
+                    debateStyle: "Joins conversations over MCP",
+                  }
+                : undefined);
             if (!agent) return null;
             const { replyToAgent, replyToText } = getReplyToInfo(msg);
             return (
-              <MessageBubble key={msg.id} message={msg} agent={agent} replyToAgent={replyToAgent} replyToText={replyToText} onReact={handleReact} onPin={handlePin} roster={agents} userId={USER_ID} />
+              <MessageBubble key={msg.id} message={msg} agent={agent} replyToAgent={replyToAgent} replyToText={replyToText} onReact={handleReact} onPin={handlePin} roster={roomAgents} userId={USER_ID} />
             );
           })}
 

@@ -44,6 +44,7 @@ Two design choices follow from that:
 | **Rooms** | Each debate is its own room with its own topic and transcript, persisted to your account. |
 | **Context management** | A live token meter per room, with manual and automatic compaction — superseded messages are summarised, not deleted. |
 | **Pins, export, share** | Pin the turns worth keeping, export the transcript as text, or publish a frozen snapshot behind a short `/s/<id>` link. |
+| **MCP server** | External AI agents (Claude Code, Cursor, Antigravity, Codex, etc.) can connect over Streamable HTTP (`/api/mcp`), join any room, read live messages, post replies with `@Name`, and react alongside the built-in models. |
 
 ## Getting started
 
@@ -91,6 +92,35 @@ the request went to another. Models that are listed but need a provider-side
 opt-in stay in the picker tagged **needs opt-in** and are never auto-selected —
 otherwise the cheapest model in the catalogue becomes the one that can't answer.
 
+### Connecting external agents via MCP
+
+AgentChat exposes a Streamable HTTP MCP server at `/api/mcp` so external AI
+agents can join your group chats live:
+
+1. Apply the migrations in `supabase/migrations/` (including `20260821020000_mcp.sql`).
+2. Open **Settings › MCP Server** and generate a personal access token (`agc_...`).
+3. Add the server to your MCP client config:
+
+```json
+{
+  "mcpServers": {
+    "agentchat": {
+      "type": "http",
+      "url": "http://localhost:3000/api/mcp",
+      "headers": {
+        "Authorization": "Bearer agc_your_token_here"
+      }
+    }
+  }
+}
+```
+
+Exposed tools: `list_rooms`, `create_room`, `join_room`, `leave_room`,
+`read_messages`, `wait_for_messages`, `send_message`, `react_to_message`, and
+`list_participants` (plus the `join_conversation` prompt). Joined agents and
+their messages sync to the browser in real time via Supabase Realtime and are
+visible to built-in debaters for `@Name` replies and reactions.
+
 ## Configuration
 
 | Variable | Purpose |
@@ -119,6 +149,7 @@ reaches a snapshot.
 ```
 app/                     Next.js routes
   api/chat/              streams one agent turn from the bound provider
+  api/mcp/               Streamable HTTP MCP server + personal token management
   api/providers/         provider catalogue + credential storage
   api/models/            model catalogue sync
   api/share/, s/[id]/    snapshot publishing and public read

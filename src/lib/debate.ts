@@ -248,8 +248,8 @@ export function parseTurn(
  * rival model conceding a point is at least as good evidence that it landed
  * as the observer saying so.
  */
-export function computeScores(messages: Message[]): Record<string, number> {
-  const scores: Record<string, number> = Object.fromEntries(AGENTS.map((a) => [a.id, 0]));
+export function computeScores(messages: Message[], roster: Agent[] = AGENTS): Record<string, number> {
+  const scores: Record<string, number> = Object.fromEntries(roster.map((a) => [a.id, 0]));
 
   for (const msg of messages) {
     if (msg.agentId === USER_ID || msg.agentId === SYSTEM_ID) continue;
@@ -270,8 +270,8 @@ export function computeScores(messages: Message[]): Record<string, number> {
   return scores;
 }
 
-export function countMessages(messages: Message[]): Record<string, number> {
-  const counts: Record<string, number> = Object.fromEntries(AGENTS.map((a) => [a.id, 0]));
+export function countMessages(messages: Message[], roster: Agent[] = AGENTS): Record<string, number> {
+  const counts: Record<string, number> = Object.fromEntries(roster.map((a) => [a.id, 0]));
   for (const msg of messages) {
     if (msg.agentId in counts) counts[msg.agentId] += 1;
   }
