@@ -1,27 +1,55 @@
 "use client";
 
 import { useState } from "react";
+import {
+  Compass,
+  Layers,
+  ListOrdered,
+  PanelLeft,
+  Play,
+  Share2,
+  Shuffle,
+  Square,
+  Users,
+} from "lucide-react";
 import { Topic, RANDOM_TOPICS, getRandomTopic } from "../data/topics";
 
+export type ReplyMode = "parallel" | "sequential";
+
 export interface PanelVisibility {
-  rooms: boolean;
-  agents: boolean;
-  insights: boolean;
+  sidebar: boolean;
+  inspector: boolean;
 }
 
 interface TopicBarProps {
   currentTopic: Topic | null;
   isRunning: boolean;
+  replyMode: ReplyMode;
+  onToggleReplyMode: () => void;
+  activeAgentCount: number;
+  mcpOnlineCount: number;
   onStart: (topic: Topic) => void;
   onStop: () => void;
-  onNewTopic: () => void;
   onShare: () => void;
   panels: PanelVisibility;
   onTogglePanel: (key: keyof PanelVisibility) => void;
   hasMessages: boolean;
 }
 
-export default function TopicBar({ currentTopic, isRunning, onStart, onStop, onNewTopic, onShare, panels, onTogglePanel, hasMessages }: TopicBarProps) {
+export default function TopicBar({
+  currentTopic,
+  isRunning,
+  replyMode,
+  onToggleReplyMode,
+  activeAgentCount,
+  mcpOnlineCount,
+  onStart,
+  onStop,
+  onShare,
+  panels,
+  onTogglePanel,
+  hasMessages,
+}: TopicBarProps) {
   const [showPicker, setShowPicker] = useState(false);
   const [customTopic, setCustomTopic] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("All");
@@ -55,302 +83,278 @@ export default function TopicBar({ currentTopic, isRunning, onStart, onStop, onN
   }
 
   return (
-    <div className="relative">
-      {/* Main bar */}
+    <header className="relative flex-shrink-0">
       <div
-        className="flex items-center gap-2 px-3 py-2.5 border-b sm:gap-3 sm:px-4 sm:py-3"
-        style={{
-          background: "var(--card)",
-          borderColor: "var(--border)",
-          minHeight: 58,
-        }}
+        className="flex h-14 items-center justify-between gap-3 border-b px-3 sm:px-5"
+        style={{ background: "var(--background)", borderColor: "var(--border)" }}
       >
-        {/* Topic display */}
-        <div className="flex-1 min-w-0">
-          {currentTopic ? (
-            <div className="flex items-center gap-2 min-w-0 sm:flex-wrap">
+        {/* Left: Sidebar toggle + Title */}
+        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+          {!panels.sidebar && (
+            <button
+              onClick={() => onTogglePanel("sidebar")}
+              title="Open sidebar"
+              aria-label="Open sidebar"
+              className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer"
+              style={{
+                background: "transparent",
+                color: "var(--muted-foreground)",
+                border: "1px solid var(--border)",
+              }}
+            >
+              <PanelLeft className="h-4 w-4" />
+            </button>
+          )}
+
+          <div className="flex items-center gap-2.5 min-w-0">
+            <h1
+              className="text-sm font-semibold truncate sm:text-[15px]"
+              style={{ color: currentTopic ? "var(--foreground)" : "var(--muted-foreground)" }}
+            >
+              {currentTopic ? currentTopic.title : "New conversation"}
+            </h1>
+
+            {isRunning && (
               <span
-                className="hidden text-sm px-2 py-0.5 rounded-full sm:inline"
+                className="inline-flex flex-shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium"
                 style={{
-                  background: "var(--primary)",
-                  color: "#fff",
-                  fontFamily: "'JetBrains Mono', monospace",
-                  fontSize: 11,
+                  background: "rgba(5, 150, 105, 0.1)",
+                  color: "var(--success)",
                 }}
               >
-                {currentTopic.category}
+                <span
+                  className="h-1.5 w-1.5 rounded-full status-active"
+                  style={{ background: "var(--success)" }}
+                />
+                Live
               </span>
-              <span
-                className="text-base font-semibold truncate"
-                style={{ color: "var(--foreground)", fontFamily: "'Fraunces', serif", fontStyle: "italic" }}
-              >
-                {currentTopic.title}
-              </span>
-              {isRunning && (
-                <div className="flex items-center gap-1.5">
-                  <div
-                    className="rounded-full status-active"
-                    style={{ width: 6, height: 6, background: "#10b981" }}
-                  />
-                  <span
-                    className="hidden text-sm sm:inline"
-                    style={{ color: "#10b981", fontFamily: "'JetBrains Mono', monospace", fontSize: 12 }}
-                  >
-                    LIVE
-                  </span>
-                </div>
-              )}
-            </div>
-          ) : (
-            <span
-              className="block truncate text-base"
-              style={{ color: "var(--muted-foreground)", fontFamily: "'Outfit', sans-serif" }}
-            >
-              <span className="hidden sm:inline">No topic selected — pick one to start the debate</span>
-              <span className="sm:hidden">No topic selected</span>
-            </span>
-          )}
+            )}
+          </div>
         </div>
 
-        {/* Controls */}
-        <div className="flex items-center gap-1 flex-shrink-0 sm:gap-2">
+        {/* Right: Clean, minimal controls */}
+        <div className="flex items-center gap-1.5 flex-shrink-0">
           {isRunning ? (
             <button
               onClick={onStop}
-              aria-label="Stop debate"
-              className="flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-medium transition-all hover:opacity-80 sm:px-3"
+              aria-label="Stop conversation"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors cursor-pointer sm:px-3"
               style={{
-                background: "#f43f5e22",
-                color: "#f43f5e",
-                border: "1px solid #f43f5e40",
-                cursor: "pointer",
-                fontFamily: "'Outfit', sans-serif",
-                minHeight: 34,
+                background: "rgba(220, 38, 38, 0.08)",
+                color: "var(--destructive)",
+                border: "1px solid rgba(220, 38, 38, 0.25)",
               }}
             >
-              ⏹<span className="hidden sm:inline">Stop</span>
+              <Square className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Stop</span>
             </button>
           ) : (
             currentTopic && (
               <button
                 onClick={() => onStart(currentTopic)}
-                aria-label="Resume debate"
-                className="flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-medium transition-all hover:opacity-80 sm:px-3"
+                aria-label="Resume conversation"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors cursor-pointer sm:px-3"
                 style={{
-                  background: "#10b98122",
-                  color: "#10b981",
-                  border: "1px solid #10b98140",
-                  cursor: "pointer",
-                  fontFamily: "'Outfit', sans-serif",
-                  minHeight: 34,
+                  background: "var(--primary)",
+                  color: "var(--primary-foreground)",
+                  border: "none",
                 }}
               >
-                ▶<span className="hidden sm:inline">Resume</span>
+                <Play className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Resume</span>
               </button>
             )
           )}
 
           <button
-            onClick={handleRandom}
-            aria-label="Pick a random topic"
-            className="flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-medium transition-all hover:opacity-80 sm:px-3"
+            onClick={onToggleReplyMode}
+            title={
+              replyMode === "parallel"
+                ? "Simultaneous mode: all agents respond at the same time (click for turn-by-turn)"
+                : "Turn-by-turn mode: agents respond one at a time (click for simultaneous)"
+            }
+            aria-label={`Response mode: ${replyMode}`}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors cursor-pointer"
             style={{
-              background: "var(--accent)",
-              color: "#fff",
-              border: "none",
-              cursor: "pointer",
-              fontFamily: "'Outfit', sans-serif",
-              minHeight: 34,
+              background: replyMode === "parallel" ? "rgba(37, 99, 235, 0.08)" : "transparent",
+              color: replyMode === "parallel" ? "var(--accent)" : "var(--muted-foreground)",
+              border: `1px solid ${replyMode === "parallel" ? "rgba(37, 99, 235, 0.28)" : "var(--border)"}`,
             }}
           >
-            🎲<span className="hidden sm:inline">Random</span>
+            {replyMode === "parallel" ? (
+              <Layers className="h-3.5 w-3.5" />
+            ) : (
+              <ListOrdered className="h-3.5 w-3.5" />
+            )}
+            <span className="hidden md:inline">
+              {replyMode === "parallel" ? "Simultaneous" : "Turn-by-turn"}
+            </span>
           </button>
 
-          <button
-            onClick={() => setShowPicker(!showPicker)}
-            aria-label="Choose a topic"
-            aria-expanded={showPicker}
-            className="flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-medium transition-all sm:px-3"
-            style={{
-              background: showPicker ? "var(--primary)" : "var(--muted)",
-              color: showPicker ? "#fff" : "var(--foreground)",
-              border: "1px solid var(--border)",
-              cursor: "pointer",
-              fontFamily: "'Outfit', sans-serif",
-              minHeight: 34,
-            }}
-          >
-            📋<span className="hidden sm:inline">Topics</span>
-          </button>
-
-          {/* Divider */}
-          <div className="hidden sm:block" style={{ width: 1, height: 18, background: "var(--border)", flexShrink: 0 }} />
-
-          {/* Share — icon only */}
-          {hasMessages && (
+          {currentTopic && (
             <button
-              onClick={onShare}
-              title="Share chat history"
-              aria-label="Share chat history"
-              className="flex flex-shrink-0 items-center justify-center rounded-lg transition-all hover:bg-white/10"
-              style={{ width: 34, height: 34, background: "transparent", border: "1px solid var(--border)", cursor: "pointer", fontSize: 17 }}
+              onClick={() => setShowPicker(!showPicker)}
+              aria-label="Switch or pick a topic"
+              aria-expanded={showPicker}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors cursor-pointer"
+              style={{
+                background: showPicker ? "var(--secondary)" : "transparent",
+                color: "var(--foreground)",
+                border: "1px solid var(--border)",
+              }}
             >
-              🔗
+              <Compass className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Topics</span>
             </button>
           )}
 
-          {/* Panel toggles — icon pills */}
-          <div className="flex items-center gap-0.5 rounded-lg p-0.5" style={{ background: "var(--muted)", border: "1px solid var(--border)" }}>
-            {([
-              ["rooms", "⬛", "Rooms panel"],
-              ["agents", "⬛", "Agents panel"],
-              ["insights", "⬛", "Insights panel"],
-            ] as [keyof PanelVisibility, string, string][]).map(([key, , label], i) => {
-              const icons = ["🗂", "🤖", "📊"];
-              return (
-                <button
-                  key={key}
-                  onClick={() => onTogglePanel(key)}
-                  title={`${panels[key] ? "Hide" : "Show"} ${label}`}
-                  aria-label={`${panels[key] ? "Hide" : "Show"} ${label}`}
-                  aria-pressed={panels[key]}
-                  // Roomier hit area on touch, original size once there is a pointer.
-                  className="h-8 w-8 rounded-md flex items-center justify-center transition-all sm:h-[30px] sm:w-[30px]"
-                  style={{
-                    background: panels[key] ? "var(--card)" : "transparent",
-                    border: "none",
-                    cursor: "pointer",
-                    fontSize: 16,
-                    opacity: panels[key] ? 1 : 0.35,
-                    transition: "opacity 0.15s, background 0.15s",
-                  }}
-                >
-                  {icons[i]}
-                </button>
-              );
-            })}
-          </div>
+          {hasMessages && (
+            <button
+              onClick={onShare}
+              title="Share conversation"
+              aria-label="Share conversation"
+              className="flex h-8 w-8 items-center justify-center rounded-lg transition-colors cursor-pointer"
+              style={{
+                background: "transparent",
+                color: "var(--muted-foreground)",
+                border: "1px solid var(--border)",
+              }}
+            >
+              <Share2 className="h-3.5 w-3.5" />
+            </button>
+          )}
+
+          <button
+            onClick={() => onTogglePanel("inspector")}
+            aria-label={panels.inspector ? "Hide participants panel" : "Show participants panel"}
+            aria-pressed={panels.inspector}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors cursor-pointer"
+            style={{
+              background: panels.inspector ? "var(--secondary)" : "transparent",
+              color: "var(--foreground)",
+              border: "1px solid var(--border)",
+            }}
+          >
+            <Users className="h-3.5 w-3.5" />
+            <span>{activeAgentCount}</span>
+            {mcpOnlineCount > 0 && (
+              <span
+                className="rounded-full px-1.5 py-0.2 text-[10px] font-medium"
+                style={{ background: "rgba(37, 99, 235, 0.12)", color: "var(--accent)" }}
+              >
+                +{mcpOnlineCount} MCP
+              </span>
+            )}
+          </button>
         </div>
       </div>
 
-      {/* Topic picker dropdown */}
+      {/* Topic switcher popover (only when triggered from an active room) */}
       {showPicker && (
-        <div
-          className="absolute top-full right-0 left-2 z-50 rounded-xl shadow-2xl overflow-hidden sm:left-auto sm:w-[480px]"
-          style={{
-            // Never wider than the viewport, never wider than it needs to be.
-            maxWidth: "calc(100vw - 1rem)",
-            background: "var(--card)",
-            border: "1px solid var(--border)",
-            marginTop: 4,
-          }}
-        >
-          {/* Custom input */}
-          <div className="px-4 py-3 border-b" style={{ borderColor: "var(--border)" }}>
-            <div
-              className="text-sm font-semibold mb-2 uppercase tracking-widest"
-              style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}
-            >
-              Custom Topic
-            </div>
-            <div className="flex gap-2">
-              <input
-                type="text"
-                value={customTopic}
-                onChange={(e) => setCustomTopic(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && handleCustomSubmit()}
-                placeholder="Enter your own debate topic..."
-                className="flex-1 min-w-0 rounded-lg px-3 py-2 text-base outline-none"
-                style={{
-                  background: "var(--muted)",
-                  border: "1px solid var(--border)",
-                  color: "var(--foreground)",
-                  fontFamily: "'Outfit', sans-serif",
-                  fontSize: 16,
-                }}
-              />
-              <button
-                onClick={handleCustomSubmit}
-                disabled={!customTopic.trim()}
-                className="rounded-lg px-3 py-2 text-sm font-medium transition-all"
-                style={{
-                  background: customTopic.trim() ? "var(--primary)" : "var(--muted)",
-                  color: customTopic.trim() ? "#fff" : "var(--muted-foreground)",
-                  border: "none",
-                  cursor: customTopic.trim() ? "pointer" : "not-allowed",
-                  fontFamily: "'Outfit', sans-serif",
-                }}
-              >
-                Start
-              </button>
-            </div>
-          </div>
-
-          {/* Category filter */}
+        <>
           <div
-            className="flex gap-1 px-4 py-2 overflow-x-auto scrollbar-hide border-b"
-            style={{ borderColor: "var(--border)" }}
+            className="fixed inset-0 z-40"
+            onClick={() => setShowPicker(false)}
+            aria-hidden="true"
+          />
+          <div
+            className="absolute right-3 top-full z-50 mt-1.5 w-[min(460px,calc(100vw-1.5rem))] overflow-hidden rounded-xl shadow-lg"
+            style={{
+              background: "var(--card)",
+              border: "1px solid var(--border)",
+            }}
           >
-            {["All", "AI & Future", "Philosophy", "Science", "Society", "Economics"].map((cat) => (
-              <button
-                key={cat}
-                onClick={() => setSelectedCategory(cat)}
-                className="flex-shrink-0 rounded-full px-2.5 py-1 text-sm transition-all"
-                style={{
-                  background: selectedCategory === cat ? "var(--primary)" : "var(--muted)",
-                  color: selectedCategory === cat ? "#fff" : "var(--muted-foreground)",
-                  border: "none",
-                  cursor: "pointer",
-                  fontFamily: "'JetBrains Mono', monospace",
-                  fontSize: 12,
-                }}
-              >
-                {cat}
-              </button>
-            ))}
-          </div>
+            <div className="border-b p-3" style={{ borderColor: "var(--border)" }}>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={customTopic}
+                  onChange={(e) => setCustomTopic(e.target.value)}
+                  onKeyDown={(e) => e.key === "Enter" && handleCustomSubmit()}
+                  placeholder="Start a new topic..."
+                  className="flex-1 min-w-0 rounded-lg px-3 py-1.5 text-sm outline-none"
+                  style={{
+                    background: "var(--surface)",
+                    border: "1px solid var(--border)",
+                    color: "var(--foreground)",
+                  }}
+                />
+                <button
+                  onClick={handleCustomSubmit}
+                  disabled={!customTopic.trim()}
+                  className="rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer disabled:opacity-40"
+                  style={{
+                    background: "var(--primary)",
+                    color: "var(--primary-foreground)",
+                    border: "none",
+                  }}
+                >
+                  Start
+                </button>
+                <button
+                  onClick={handleRandom}
+                  title="Random topic"
+                  aria-label="Random topic"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg transition-colors cursor-pointer"
+                  style={{
+                    background: "var(--secondary)",
+                    color: "var(--foreground)",
+                    border: "1px solid var(--border)",
+                  }}
+                >
+                  <Shuffle className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
 
-          {/* Topic list */}
-          <div className="max-h-[50vh] overflow-y-auto sm:max-h-64">
-            {filteredTopics.map((topic) => (
-              <button
-                key={topic.id}
-                onClick={() => handleTopicSelect(topic)}
-                className="w-full text-left px-4 py-3 hover:bg-white/5 transition-colors border-b last:border-b-0"
-                style={{ borderColor: "var(--border)", cursor: "pointer", background: "transparent" }}
-              >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <div
-                      className="text-base font-medium"
-                      style={{ color: "var(--foreground)", fontFamily: "'Outfit', sans-serif" }}
-                    >
+            <div
+              className="flex gap-1 overflow-x-auto scrollbar-hide border-b px-3 py-2"
+              style={{ borderColor: "var(--border)" }}
+            >
+              {["All", "AI & Future", "Philosophy", "Science", "Society", "Economics"].map((cat) => (
+                <button
+                  key={cat}
+                  onClick={() => setSelectedCategory(cat)}
+                  className="flex-shrink-0 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer"
+                  style={{
+                    background: selectedCategory === cat ? "var(--primary)" : "transparent",
+                    color: selectedCategory === cat ? "var(--primary-foreground)" : "var(--muted-foreground)",
+                    border: "none",
+                  }}
+                >
+                  {cat}
+                </button>
+              ))}
+            </div>
+
+            <div className="max-h-72 overflow-y-auto divide-y" style={{ borderColor: "var(--border)" }}>
+              {filteredTopics.map((topic) => (
+                <button
+                  key={topic.id}
+                  onClick={() => handleTopicSelect(topic)}
+                  className="w-full px-3.5 py-2.5 text-left transition-colors cursor-pointer hover:opacity-85"
+                  style={{ background: "transparent", borderColor: "var(--border)" }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-medium" style={{ color: "var(--foreground)" }}>
                       {topic.title}
-                    </div>
-                    <div
-                      className="text-sm mt-0.5 line-clamp-1"
-                      style={{ color: "var(--muted-foreground)", fontFamily: "'Outfit', sans-serif" }}
+                    </span>
+                    <span
+                      className="flex-shrink-0 rounded px-1.5 py-0.5 text-[11px]"
+                      style={{ background: "var(--secondary)", color: "var(--muted-foreground)" }}
                     >
-                      {topic.prompt}
-                    </div>
+                      {topic.category}
+                    </span>
                   </div>
-                  <span
-                    className="hidden flex-shrink-0 text-sm px-2 py-0.5 rounded-full sm:inline-block"
-                    style={{
-                      background: "var(--muted)",
-                      color: "var(--muted-foreground)",
-                      fontFamily: "'JetBrains Mono', monospace",
-                      fontSize: 11,
-                    }}
-                  >
-                    {topic.category}
-                  </span>
-                </div>
-              </button>
-            ))}
+                  <p className="mt-0.5 text-xs line-clamp-1" style={{ color: "var(--muted-foreground)" }}>
+                    {topic.prompt}
+                  </p>
+                </button>
+              ))}
+            </div>
           </div>
-        </div>
+        </>
       )}
-    </div>
+    </header>
   );
 }

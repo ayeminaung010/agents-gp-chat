@@ -1,5 +1,6 @@
 "use client";
 
+import { Scissors, Zap } from "lucide-react";
 import { estimateTokens } from "../store/providers";
 import { Message } from "./MessageBubble";
 
@@ -29,27 +30,25 @@ export default function ContextBar({
   const isWarning = pct > 70;
   const isDanger = pct > 90;
 
-  const color = isDanger ? "#f43f5e" : isWarning ? "#f59e0b" : "#10b981";
+  const color = isDanger ? "var(--destructive)" : isWarning ? "#d97706" : "var(--success)";
 
   if (messages.length === 0) return null;
 
   return (
     <div
-      className="flex items-center gap-2 px-3 py-2 border-b sm:gap-3 sm:px-4"
+      className="flex items-center gap-3 border-b px-4 py-1.5 text-xs"
       style={{
         borderColor: "var(--border)",
-        background: isDanger ? "#f43f5e08" : isWarning ? "#f59e0b08" : "transparent",
+        background: "var(--surface)",
       }}
     >
-      {/* Label */}
       <span
-        className="text-sm flex-shrink-0"
-        style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}
+        className="flex-shrink-0 font-medium"
+        style={{ color: "var(--muted-foreground)" }}
       >
-        CTX
+        Context
       </span>
 
-      {/* Bar */}
       <div className="flex-1 rounded-full overflow-hidden" style={{ height: 4, background: "var(--border)" }}>
         <div
           className="h-full rounded-full transition-all duration-500"
@@ -57,59 +56,49 @@ export default function ContextBar({
         />
       </div>
 
-      {/* Token count — the bar carries the signal on narrow screens, so the
-          exact figures only appear once there is room for them. */}
       <span
-        className="hidden text-sm flex-shrink-0 tabular-nums sm:inline"
-        style={{ color, fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}
+        className="hidden flex-shrink-0 tabular-nums sm:inline"
+        style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}
       >
-        ~{formatTokens(usedTokens)} / {formatTokens(contextLimit)}
+        {formatTokens(usedTokens)} / {formatTokens(contextLimit)}
       </span>
 
-      {/* Remaining */}
       <span
-        className="hidden text-sm flex-shrink-0 md:inline"
+        className="hidden flex-shrink-0 md:inline"
         style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}
       >
         {formatTokens(remaining)} left
       </span>
 
-      {/* Auto-compact toggle */}
       <button
         onClick={onToggleAutoCompact}
         aria-label="Toggle auto-compaction"
         aria-pressed={autoCompact}
-        className="flex items-center gap-1 rounded px-2 py-0.5 text-sm flex-shrink-0 transition-all"
+        className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs flex-shrink-0 transition-colors cursor-pointer"
         style={{
-          background: autoCompact ? "#06b6d422" : "var(--muted)",
-          color: autoCompact ? "#06b6d4" : "var(--muted-foreground)",
-          border: autoCompact ? "1px solid #06b6d440" : "1px solid var(--border)",
-          cursor: "pointer",
-          fontFamily: "'JetBrains Mono', monospace",
-          fontSize: 11,
+          background: autoCompact ? "var(--card)" : "transparent",
+          color: autoCompact ? "var(--foreground)" : "var(--muted-foreground)",
+          border: "1px solid var(--border)",
         }}
       >
-        ⚡<span className="hidden sm:inline">auto</span>
+        <Zap className="h-3 w-3" />
+        <span className="hidden sm:inline">Auto</span>
       </button>
 
-      {/* Compact now */}
       {(isWarning || messages.length > 20) && (
         <button
           onClick={onCompactNow}
           aria-label="Compact context now"
-          className="flex items-center gap-1 rounded px-2 py-0.5 text-sm flex-shrink-0 transition-all hover:opacity-80"
+          className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium flex-shrink-0 transition-colors cursor-pointer"
           style={{
-            background: isDanger ? "#f43f5e22" : "#f59e0b22",
-            color: isDanger ? "#f43f5e" : "#f59e0b",
-            border: `1px solid ${isDanger ? "#f43f5e40" : "#f59e0b40"}`,
-            cursor: "pointer",
-            fontFamily: "'JetBrains Mono', monospace",
-            fontSize: 11,
+            background: "var(--card)",
+            color: isDanger ? "var(--destructive)" : "#d97706",
+            border: "1px solid var(--border)",
           }}
           title="Summarize oldest messages to free context"
         >
-          {isDanger ? "⚠" : "✂"}
-          <span className="hidden sm:inline">{isDanger ? "compact now" : "compact"}</span>
+          <Scissors className="h-3 w-3" />
+          <span className="hidden sm:inline">{isDanger ? "Compact now" : "Compact"}</span>
         </button>
       )}
     </div>

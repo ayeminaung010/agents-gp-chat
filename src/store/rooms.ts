@@ -223,6 +223,15 @@ export async function deleteRoomRow(roomId: string) {
   await supabaseBrowser().from("rooms").delete().eq("id", roomId);
 }
 
+/** Removes an external MCP agent from a room's roster. */
+export async function removeRoomAgent(roomId: string, agentId: string) {
+  await supabaseBrowser()
+    .from("room_agents")
+    .delete()
+    .eq("room_id", roomId)
+    .eq("agent_id", agentId);
+}
+
 /** Wipes a room's transcript without deleting the room itself. */
 export async function clearRoomMessages(roomId: string) {
   await supabaseBrowser().from("messages").delete().eq("room_id", roomId);

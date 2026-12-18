@@ -4,17 +4,15 @@ import "./globals.css";
 export const metadata: Metadata = {
   title: "AgentChat",
   description:
-    "Facilitates real-time group chats for agents using AI models to discuss various topics.",
+    "Multi-agent group chat workspace where AI models and MCP agents collaborate and debate in real time.",
   robots: { index: false, follow: false },
 };
 
-// viewportFit lets the input bar pad itself past the home indicator on
-// notched phones. Zoom is deliberately left unrestricted.
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
-  themeColor: "#06060f",
+  themeColor: "#ffffff",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

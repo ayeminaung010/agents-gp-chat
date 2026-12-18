@@ -1,8 +1,9 @@
-@import url('https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,300;0,9..144,600;0,9..144,700;1,9..144,400&family=Outfit:wght@300;400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
 @import 'tailwindcss';
 
 @theme inline {
   --color-background: var(--background);
+  --color-surface: var(--surface);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
   --color-card-foreground: var(--card-foreground);
@@ -22,21 +23,44 @@
 }
 
 :root {
-  --background: #06060f;
-  --foreground: #e2e0f0;
-  --card: #0d0d1a;
-  --card-foreground: #dbd9ee;
-  --primary: #7c3aed;
+  --background: #ffffff;
+  --surface: #f8f9fb;
+  --foreground: #111827;
+  --card: #ffffff;
+  --card-foreground: #111827;
+  --primary: #18181b;
   --primary-foreground: #ffffff;
-  --secondary: #12122a;
-  --secondary-foreground: #a09ec0;
-  --muted: #111128;
-  --muted-foreground: #6b68a0;
-  --accent: #06b6d4;
+  --secondary: #f3f4f6;
+  --secondary-foreground: #374151;
+  --muted: #f4f4f5;
+  --muted-foreground: #6b7280;
+  --accent: #2563eb;
   --accent-foreground: #ffffff;
-  --border: #1e1c3a;
-  --ring: #7c3aed;
+  --border: #e5e7eb;
+  --ring: #2563eb;
+  --destructive: #dc2626;
+  --success: #059669;
   --radius: 8px;
+}
+
+[data-theme="dark"] {
+  --background: #0d0e11;
+  --surface: #131418;
+  --foreground: #f4f4f5;
+  --card: #16171c;
+  --card-foreground: #f4f4f5;
+  --primary: #2563eb;
+  --primary-foreground: #ffffff;
+  --secondary: #1e2028;
+  --secondary-foreground: #d4d4d8;
+  --muted: #1b1c22;
+  --muted-foreground: #8e9099;
+  --accent: #3b82f6;
+  --accent-foreground: #ffffff;
+  --border: #262730;
+  --ring: #3b82f6;
+  --destructive: #ef4444;
+  --success: #10b981;
 }
 
 * {
@@ -44,9 +68,6 @@
 }
 
 html, body, #root {
-  /* dvh tracks the collapsing browser chrome on mobile; without it the input
-     bar sits under the URL bar. The 100% line is the fallback for anything
-     that does not know dvh. */
   height: 100%;
   height: 100dvh;
   width: 100%;
@@ -56,30 +77,37 @@ html, body, #root {
 }
 
 body {
-  font-family: 'Outfit', sans-serif;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   background-color: var(--background);
   color: var(--foreground);
-  /* Stop iOS from inflating text when a phone is turned sideways. */
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
 }
 
-/* Scrollbar styling */
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+/* Subtle scrollbar */
 ::-webkit-scrollbar {
-  width: 4px;
-  height: 4px;
+  width: 6px;
+  height: 6px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
   background: var(--border);
-  border-radius: 2px;
-  opacity: 0;
-  transition: opacity 0.2s;
+  border-radius: 999px;
 }
-*:hover::-webkit-scrollbar-thumb {
-  opacity: 1;
+::-webkit-scrollbar-thumb:hover {
+  background: var(--muted-foreground);
 }
 
 .scrollbar-hide {
@@ -89,23 +117,23 @@ body {
   display: none;
 }
 
-/* Typing animation */
+/* Typing indicator */
 @keyframes typing-dot {
-  0%, 60%, 100% { opacity: 0.2; transform: translateY(0); }
-  30% { opacity: 1; transform: translateY(-3px); }
+  0%, 60%, 100% { opacity: 0.25; transform: translateY(0); }
+  30% { opacity: 1; transform: translateY(-2px); }
 }
 
 .typing-dot:nth-child(1) { animation: typing-dot 1.2s infinite 0s; }
-.typing-dot:nth-child(2) { animation: typing-dot 1.2s infinite 0.2s; }
-.typing-dot:nth-child(3) { animation: typing-dot 1.2s infinite 0.4s; }
+.typing-dot:nth-child(2) { animation: typing-dot 1.2s infinite 0.18s; }
+.typing-dot:nth-child(3) { animation: typing-dot 1.2s infinite 0.36s; }
 
-/* Message entrance */
+/* Subtle message entrance */
 @keyframes message-in {
-  from { opacity: 0; transform: translateY(8px); }
+  from { opacity: 0; transform: translateY(4px); }
   to { opacity: 1; transform: translateY(0); }
 }
 .message-in {
-  animation: message-in 0.3s ease-out forwards;
+  animation: message-in 0.18s ease-out forwards;
 }
 
 /* Streaming cursor */
@@ -123,15 +151,7 @@ body {
   animation: blink 0.8s step-end infinite;
 }
 
-/* Neon glow effects */
-.glow-sky { box-shadow: 0 0 12px rgba(14, 165, 233, 0.25); }
-.glow-violet { box-shadow: 0 0 12px rgba(167, 85, 255, 0.25); }
-.glow-emerald { box-shadow: 0 0 12px rgba(16, 185, 129, 0.25); }
-.glow-amber { box-shadow: 0 0 12px rgba(245, 158, 11, 0.25); }
-.glow-cyan { box-shadow: 0 0 12px rgba(6, 182, 212, 0.25); }
-.glow-rose { box-shadow: 0 0 12px rgba(244, 63, 94, 0.25); }
-
-/* Agent status pulse */
+/* Subtle live dot pulse */
 @keyframes status-pulse {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.4; }
@@ -140,43 +160,34 @@ body {
   animation: status-pulse 2s ease-in-out infinite;
 }
 
-/* Score bar fill */
-@keyframes bar-fill {
-  from { width: 0; }
-}
 .bar-fill {
-  animation: bar-fill 0.8s ease-out forwards;
+  transition: width 0.3s ease-out;
 }
 
-/* Grid pattern overlay */
-.grid-overlay {
-  background-image:
-    linear-gradient(rgba(124, 58, 237, 0.03) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(124, 58, 237, 0.03) 1px, transparent 1px);
-  background-size: 32px 32px;
-}
-
-/* Touch scrolling for the panels and transcript. */
+/* Touch scrolling */
 .overflow-y-auto,
 .overflow-x-auto {
   -webkit-overflow-scrolling: touch;
 }
 
-/* Drawer transition for the off-canvas panels below the lg breakpoint. */
+/* Drawer transition */
 .drawer-panel {
-  transition: transform 0.22s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: transform 0.2s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .drawer-panel {
-    transition: none;
+  .drawer-panel,
+  .message-in,
+  .typing-dot,
+  .status-active,
+  .stream-cursor,
+  .bar-fill {
+    animation: none !important;
+    transition: none !important;
   }
 }
 
-/* iOS Safari zooms the whole page when a focused field renders below 16px.
-   Several key/base-URL fields are 12-13px monospace by design, so lift them
-   only on the widths where the zoom would actually fire. The !important is
-   what lets this beat those inline font sizes. */
+/* Prevent iOS Safari auto-zoom on focused inputs */
 @media (max-width: 767px) {
   input,
   select,

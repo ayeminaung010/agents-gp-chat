@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { MessageSquare } from "lucide-react";
 import { register, login, User, AVATAR_OPTIONS } from "../store/auth";
 
 interface AuthModalProps {
@@ -44,17 +45,22 @@ export default function AuthModal({ onSuccess }: AuthModalProps) {
       style={{ background: "rgba(0,0,0,0.85)", backdropFilter: "blur(8px)" }}
     >
       <div
-        className="w-full max-w-sm rounded-2xl overflow-y-auto"
-        style={{ background: "var(--card)", border: "1px solid var(--border)", boxShadow: "0 0 60px rgba(124,58,237,0.15)", maxHeight: "calc(100dvh - 2rem)" }}
+        className="w-full max-w-sm rounded-2xl overflow-y-auto shadow-xl"
+        style={{ background: "var(--card)", border: "1px solid var(--border)", maxHeight: "calc(100dvh - 2rem)" }}
       >
         {/* Header */}
-        <div className="px-6 pt-6 pb-4 text-center">
-          <div className="text-4xl mb-3" style={{ filter: "drop-shadow(0 0 16px rgba(124,58,237,0.4))" }}>🤖</div>
-          <h1 className="text-xl font-bold" style={{ fontFamily: "'Fraunces', serif", fontStyle: "italic", color: "var(--foreground)" }}>
-            Agent Council
+        <div className="px-6 pt-7 pb-5 text-center">
+          <div
+            className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-xl"
+            style={{ background: "var(--primary)", color: "var(--primary-foreground)" }}
+          >
+            <MessageSquare className="h-5 w-5" />
+          </div>
+          <h1 className="text-xl font-semibold tracking-tight" style={{ color: "var(--foreground)" }}>
+            AgentChat
           </h1>
-          <p className="text-sm mt-1" style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace" }}>
-            AI debate platform
+          <p className="text-sm mt-1" style={{ color: "var(--muted-foreground)" }}>
+            Multi-agent group chat workspace
           </p>
         </div>
 
@@ -176,15 +182,12 @@ export default function AuthModal({ onSuccess }: AuthModalProps) {
           <button
             type="submit"
             disabled={loading}
-            className="w-full rounded-xl py-3 text-base font-semibold transition-all hover:opacity-90 mt-1"
+            className="w-full rounded-xl py-2.5 text-sm font-medium transition-opacity hover:opacity-90 mt-1 cursor-pointer"
             style={{
               background: "var(--primary)",
-              color: "#fff",
+              color: "var(--primary-foreground)",
               border: "none",
-              cursor: loading ? "wait" : "pointer",
-              fontFamily: "'Outfit', sans-serif",
               opacity: loading ? 0.7 : 1,
-              boxShadow: "0 0 20px rgba(124,58,237,0.25)",
             }}
           >
             {loading ? "Please wait…" : tab === "login" ? "Sign In" : "Create Account"}

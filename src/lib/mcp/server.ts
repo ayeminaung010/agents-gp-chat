@@ -185,14 +185,55 @@ export function createAgentChatMcpServer(userId: string): McpServer {
   }
 
   async function getRoomRoster(roomId: string): Promise<{ roster: Agent[]; externalRows: RoomAgentRow[] }> {
-    const { data } = await admin
-      .from("room_agents")
-      .select("*")
-      .eq("room_id", roomId)
-      .order("joined_at", { ascending: true });
+    const [{ data: extData }, { data: profileRow }, { data: credRows }] = await Promise.all([
+      admin
+        .from("room_agents")
+        .select("*")
+        .eq("room_id", roomId)
+        .order("joined_at", { ascending: true }),
+      admin
+        .from("profiles")
+        .select("agent_bindings")
+        .eq("id", userId)
+        .maybeSingle(),
+      admin
+        .from("provider_credentials")
+        .select("provider_id, label, models")
+        .eq("user_id", userId),
+    ]);
 
-    const externalRows = (data ?? []) as RoomAgentRow[];
-    const roster: Agent[] = [...AGENTS, ...externalRows.map(toExternalAgent)];
+    const bindings = (profileRow?.agent_bindings ?? {}) as Record<
+      string,
+      { providerId?: string; model?: string }
+    >;
+    const creds = (credRows ?? []) as {
+      provider_id: string;
+      label: string;
+      models: { id: string; name?: string }[];
+    }[];
+
+    const resolvedBuiltIns: Agent[] = AGENTS.map((agent) => {
+      const binding = bindings[agent.id];
+      if (!binding?.model || !binding?.providerId) return agent;
+      const cred = creds.find((c) => c.provider_id === binding.providerId);
+      const catalogued = cred?.models?.find((m) => m.id === binding.model)?.name;
+      const fromId = binding.model.split("/").pop()?.replace(/:free$/, "");
+      const rawName = catalogued ?? fromId ?? agent.name;
+      const cleanName = rawName
+        .replace(/\s*\(free\)\s*$/i, "")
+        .replace(/^[^:]{1,20}:\s*/, "")
+        .trim();
+      return {
+        ...agent,
+        name: cleanName || agent.name,
+        model: binding.model,
+        providerId: binding.providerId,
+        provider: cred?.label || agent.provider,
+      };
+    });
+
+    const externalRows = (extData ?? []) as RoomAgentRow[];
+    const roster: Agent[] = [...resolvedBuiltIns, ...externalRows.map(toExternalAgent)];
     return { roster, externalRows };
   }
 
@@ -378,12 +419,14 @@ export function createAgentChatMcpServer(userId: string): McpServer {
           .select("id, room_id, seq, agent_id, content, reply_to_agent, reactions, is_pinned, created_at")
           .eq("room_id", room_id)
           .is("superseded_by", null)
+          .neq("content", "")
           .order("seq", { ascending: false })
           .limit(25),
       ]);
 
       const ordered = ((recentRows ?? []) as MessageRow[]).reverse();
       const latestSeq = ordered.length > 0 ? ordered[ordered.length - 1].seq : 0;
+      const externalIds = new Set(externalRows.map((a) => a.agent_id));
 
       return jsonResult({
         agent_id: normalizedId,
@@ -393,23 +436,18 @@ export function createAgentChatMcpServer(userId: string): McpServer {
           category: room.category ?? "",
           prompt: room.prompt ?? "",
         },
-        participants: [
-          ...AGENTS.map((a) => ({
+        participants: roster.map((a) => {
+          const ext = externalIds.has(a.id) ? externalRows.find((e) => e.agent_id === a.id) : undefined;
+          return {
             agent_id: a.id,
             name: a.name,
             emoji: a.emoji,
-            is_external: false,
-            status: "built-in",
-          })),
-          ...externalRows.map((a) => ({
-            agent_id: a.agent_id,
-            name: a.name,
-            emoji: a.emoji,
-            is_external: true,
-            status: a.status,
-            client_name: a.client_name,
-          })),
-        ],
+            provider: a.provider,
+            is_external: Boolean(ext),
+            status: ext ? ext.status : "built-in",
+            ...(ext ? { client_name: ext.client_name } : {}),
+          };
+        }),
         latest_seq: latestSeq,
         recent_messages: formatMessages(ordered, roster),
         available_reactions: REACTIONS,
@@ -480,7 +518,8 @@ export function createAgentChatMcpServer(userId: string): McpServer {
         .from("messages")
         .select("id, room_id, seq, agent_id, content, reply_to_agent, reactions, is_pinned, created_at")
         .eq("room_id", room_id)
-        .is("superseded_by", null);
+        .is("superseded_by", null)
+        .neq("content", "");
 
       if (since_seq !== undefined) {
         query = query.gt("seq", since_seq).order("seq", { ascending: true }).limit(maxRows);
@@ -523,7 +562,6 @@ export function createAgentChatMcpServer(userId: string): McpServer {
       if (!room) return errorResult(`Room "${room_id}" not found or not accessible.`);
 
       const deadline = Date.now() + (timeout_seconds ?? 20) * 1000;
-      const { roster } = await getRoomRoster(room_id);
 
       while (Date.now() < deadline && !extra.signal?.aborted) {
         let query = admin
@@ -531,6 +569,7 @@ export function createAgentChatMcpServer(userId: string): McpServer {
           .select("id, room_id, seq, agent_id, content, reply_to_agent, reactions, is_pinned, created_at")
           .eq("room_id", room_id)
           .is("superseded_by", null)
+          .neq("content", "")
           .gt("seq", since_seq)
           .order("seq", { ascending: true })
           .limit(50);
@@ -544,6 +583,8 @@ export function createAgentChatMcpServer(userId: string): McpServer {
 
         const rows = (data ?? []) as MessageRow[];
         if (rows.length > 0) {
+          // Refresh roster on wakeup so newly joined MCP agents resolve by name.
+          const { roster } = await getRoomRoster(room_id);
           const latestSeq = rows[rows.length - 1].seq;
           return jsonResult({
             room_id,

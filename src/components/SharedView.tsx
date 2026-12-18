@@ -1,6 +1,7 @@
 "use client";
 
 import { Message } from "./MessageBubble";
+import { MessageSquare } from "lucide-react";
 import { Topic } from "../data/topics";
 import type { SharedPayload } from "../lib/share";
 
@@ -27,14 +28,19 @@ export default function SharedView({ topic, messages, roster, onExit }: SharedVi
   const agentIds = [...new Set(messages.map((m) => m.agentId).filter((id) => !["__user__", "__system__"].includes(id)))];
 
   return (
-    <div className="flex flex-col h-full w-full grid-overlay" style={{ background: "var(--background)" }}>
+    <div className="flex flex-col h-full w-full" style={{ background: "var(--background)" }}>
       {/* Header */}
       <div
         className="flex items-center justify-between gap-2 px-3 py-3 border-b flex-shrink-0 sm:px-6 sm:py-4"
         style={{ background: "var(--card)", borderColor: "var(--border)" }}
       >
-        <div className="flex min-w-0 items-center gap-2 sm:gap-4">
-          <div className="flex-shrink-0 text-2xl" style={{ filter: "drop-shadow(0 0 12px rgba(124,58,237,0.4))" }}>🤖</div>
+        <div className="flex min-w-0 items-center gap-3">
+          <div
+            className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-lg"
+            style={{ background: "var(--primary)", color: "var(--primary-foreground)" }}
+          >
+            <MessageSquare className="h-4 w-4" />
+          </div>
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <span

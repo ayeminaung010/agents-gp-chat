@@ -3,10 +3,12 @@
 import { AGENTS } from "../data/agents";
 import { supabaseBrowser } from "../lib/supabase/client";
 
-/** Which provider + model each agent speaks through. Editable in Settings. */
+/** Which provider + model each agent speaks through, and whether it's in the chat. */
 export interface AgentBinding {
   providerId: string;
   model: string;
+  /** False removes this agent from group chats until re-enabled. Defaults to true. */
+  enabled?: boolean;
 }
 
 // Mirrors the profile row so the UI can paint before the fetch resolves.
@@ -14,7 +16,7 @@ const CACHE_KEY = "agentchat_agent_bindings";
 
 export function defaultBindings(): Record<string, AgentBinding> {
   return Object.fromEntries(
-    AGENTS.map((a) => [a.id, { providerId: a.providerId, model: a.model }])
+    AGENTS.map((a) => [a.id, { providerId: a.providerId, model: a.model, enabled: true }])
   );
 }
 
@@ -32,6 +34,7 @@ function merge(saved: Record<string, Partial<AgentBinding>> | null): Record<stri
     bindings[id] = {
       providerId: entry.providerId || bindings[id].providerId,
       model: entry.model || bindings[id].model,
+      enabled: entry.enabled !== false,
     };
   }
   return bindings;

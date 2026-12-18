@@ -823,6 +823,10 @@ function ModelsTab() {
   // agentId → the result of actually calling that agent's model.
   const [probe, setProbe] = useState<Record<string, { state: "testing" | "ok" | "fail"; text: string }>>({});
   const [testingAll, setTestingAll] = useState(false);
+  const [openCatalogues, setOpenCatalogues] = useState<Record<string, boolean>>({});
+  const [catalogueSearch, setCatalogueSearch] = useState<Record<string, string>>({});
+  const [catalogueFilter, setCatalogueFilter] = useState<Record<string, "all" | "free" | "enabled">>({});
+  const [catalogueLimit, setCatalogueLimit] = useState<Record<string, number>>({});
   const autoSynced = useRef<Set<string>>(new Set());
 
   useEffect(() => {
@@ -904,7 +908,8 @@ function ModelsTab() {
   async function probeAll() {
     setTestingAll(true);
     for (const agent of AGENTS) {
-      const binding = bindings[agent.id] ?? { providerId: agent.providerId, model: agent.model };
+      const binding = bindings[agent.id] ?? { providerId: agent.providerId, model: agent.model, enabled: true };
+      if (binding.enabled === false) continue;
       await runProbe(agent.id, providers.find((p) => p.id === binding.providerId), binding.model);
     }
     setTestingAll(false);
@@ -919,11 +924,14 @@ function ModelsTab() {
     await rebind(agentId, { providerId, model: defaultModelFor(target) });
   }
 
-  // Two agents pointed at the same model share a name in the transcript, which
-  // makes "@Name" addressing ambiguous. Worth flagging where it is set.
+  // Two active agents pointed at the same model share a name in the transcript,
+  // which makes "@Name" addressing ambiguous. Worth flagging where it is set.
   const modelUse = new Map<string, number>();
+  let enabledCount = 0;
   for (const agent of AGENTS) {
     const binding = bindings[agent.id];
+    if (binding?.enabled === false) continue;
+    enabledCount++;
     if (binding?.model) modelUse.set(binding.model, (modelUse.get(binding.model) ?? 0) + 1);
   }
 
@@ -931,33 +939,32 @@ function ModelsTab() {
     <div className="p-4 sm:p-6">
       <h2 className="text-lg font-bold mb-2" style={{ fontFamily: "'Fraunces', serif", color: "var(--foreground)" }}>Models</h2>
       <p className="text-sm mb-5" style={{ color: "var(--muted-foreground)", fontFamily: "'Outfit', sans-serif" }}>
-        Choose the provider and model behind each debater. Models tagged{" "}
-        <span style={{ color: "#f59e0b" }}>reasons</span> think before answering — they work here, but
-        each turn takes longer.
+        Choose which agents participate in group chats and which model each uses. Toggle an agent off to remove it from the chat.
       </p>
 
       {/* Per-agent wiring */}
       <div className="mb-7">
         <div className="flex items-center gap-2 mb-3">
           <div className="text-sm font-semibold uppercase tracking-widest" style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}>
-            Agent Assignments
+            Agent Assignments ({enabledCount}/{AGENTS.length} in chat)
           </div>
           <button
             onClick={() => void probeAll()}
-            disabled={testingAll}
+            disabled={testingAll || enabledCount === 0}
             className="ml-auto rounded-lg px-2.5 py-1 text-sm font-medium"
-            style={{ background: "var(--muted)", color: "var(--foreground)", border: "1px solid var(--border)", cursor: testingAll ? "wait" : "pointer", fontFamily: "'Outfit', sans-serif", fontSize: 12 }}
+            style={{ background: "var(--muted)", color: "var(--foreground)", border: "1px solid var(--border)", cursor: testingAll ? "wait" : "pointer", fontFamily: "'Outfit', sans-serif", fontSize: 12, opacity: enabledCount === 0 ? 0.5 : 1 }}
           >
-            {testingAll ? "Testing…" : "Test all models"}
+            {testingAll ? "Testing…" : "Test active models"}
           </button>
         </div>
         <div className="grid gap-2" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(400px, 1fr))" }}>
           {AGENTS.map((agent) => {
-            const binding = bindings[agent.id] ?? { providerId: agent.providerId, model: agent.model };
+            const binding = bindings[agent.id] ?? { providerId: agent.providerId, model: agent.model, enabled: true };
+            const isEnabled = binding.enabled !== false;
             const provider = providers.find((p) => p.id === binding.providerId);
             const bound = provider?.models.find((m) => m.id === binding.model);
             const known = bound !== undefined;
-            const duplicated = (modelUse.get(binding.model) ?? 0) > 1;
+            const duplicated = isEnabled && (modelUse.get(binding.model) ?? 0) > 1;
             const result = probe[agent.id];
 
             // The label an agent will actually speak under, so what is chosen
@@ -968,134 +975,297 @@ function ModelsTab() {
               agent.name;
 
             return (
-              <div key={agent.id} className="rounded-lg px-3 py-2.5" style={{ background: "var(--muted)" }}>
+              <div
+                key={agent.id}
+                className="rounded-lg px-3 py-2.5 transition-opacity"
+                style={{ background: "var(--muted)", opacity: isEnabled ? 1 : 0.58 }}
+              >
                 <div className="flex items-center gap-2 mb-2">
                   <span style={{ fontSize: 15 }}>{agent.emoji}</span>
-                  <span className="text-base font-medium" style={{ color: agent.color, fontFamily: "'Outfit', sans-serif" }}>
+                  <span className="text-base font-medium truncate" style={{ color: isEnabled ? agent.color : "var(--muted-foreground)", fontFamily: "'Outfit', sans-serif" }}>
                     {speaking}
                   </span>
-                  <span className="text-sm truncate" style={{ color: "var(--muted-foreground)", fontFamily: "'Outfit', sans-serif", fontSize: 12 }}>
+                  <span className="text-sm truncate flex-1" style={{ color: "var(--muted-foreground)", fontFamily: "'Outfit', sans-serif", fontSize: 12 }}>
                     · {agent.tagline}
                   </span>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <select
-                    value={binding.providerId}
-                    onChange={(e) => void rebindProvider(agent.id, e.target.value)}
-                    className="rounded-lg px-2 py-1.5 text-sm outline-none"
-                    style={{ background: "var(--background)", border: "1px solid var(--border)", color: "var(--foreground)", fontFamily: "'Outfit', sans-serif" }}
-                  >
-                    {providers.map((p) => (
-                      <option key={p.id} value={p.id}>{p.name}</option>
-                    ))}
-                  </select>
-                  <ModelPicker
-                    provider={provider}
-                    value={binding.model}
-                    color={agent.color}
-                    onChange={(modelId) => void rebind(agent.id, { model: modelId })}
-                  />
                   <button
-                    onClick={() => void runProbe(agent.id, provider, binding.model)}
-                    disabled={!provider || !binding.model || result?.state === "testing"}
-                    title="Send this model a one-word prompt and report what happens"
-                    className="rounded-lg px-2.5 py-1.5 text-sm font-medium flex-shrink-0"
+                    type="button"
+                    onClick={() => void rebind(agent.id, { enabled: !isEnabled })}
+                    className="rounded-md px-2 py-0.5 text-xs font-medium flex-shrink-0 cursor-pointer"
                     style={{
-                      background: "var(--background)",
-                      color: "var(--muted-foreground)",
-                      border: "1px solid var(--border)",
-                      cursor: result?.state === "testing" ? "wait" : "pointer",
-                      fontFamily: "'Outfit', sans-serif",
-                      fontSize: 12,
+                      background: isEnabled ? "transparent" : "var(--primary)",
+                      color: isEnabled ? "var(--destructive, #dc2626)" : "var(--primary-foreground, #fff)",
+                      border: isEnabled ? "1px solid var(--border)" : "none",
                     }}
                   >
-                    {result?.state === "testing" ? "Testing…" : "Test"}
+                    {isEnabled ? "Remove" : "+ Add back"}
                   </button>
                 </div>
 
-                {provider && !provider.hasKey && !provider.hasServerKey && (
-                  <Hint bad>No API key for {provider.name} — add one in Settings › Providers.</Hint>
+                {isEnabled ? (
+                  <>
+                    <div className="flex flex-wrap gap-2">
+                      <select
+                        value={binding.providerId}
+                        onChange={(e) => void rebindProvider(agent.id, e.target.value)}
+                        className="rounded-lg px-2 py-1.5 text-sm outline-none"
+                        style={{ background: "var(--background)", border: "1px solid var(--border)", color: "var(--foreground)", fontFamily: "'Outfit', sans-serif" }}
+                      >
+                        {providers.map((p) => (
+                          <option key={p.id} value={p.id}>{p.name}</option>
+                        ))}
+                      </select>
+                      <ModelPicker
+                        provider={provider}
+                        value={binding.model}
+                        color={agent.color}
+                        onChange={(modelId) => void rebind(agent.id, { model: modelId })}
+                      />
+                      <button
+                        onClick={() => void runProbe(agent.id, provider, binding.model)}
+                        disabled={!provider || !binding.model || result?.state === "testing"}
+                        title="Send this model a one-word prompt and report what happens"
+                        className="rounded-lg px-2.5 py-1.5 text-sm font-medium flex-shrink-0"
+                        style={{
+                          background: "var(--background)",
+                          color: "var(--muted-foreground)",
+                          border: "1px solid var(--border)",
+                          cursor: result?.state === "testing" ? "wait" : "pointer",
+                          fontFamily: "'Outfit', sans-serif",
+                          fontSize: 12,
+                        }}
+                      >
+                        {result?.state === "testing" ? "Testing…" : "Test"}
+                      </button>
+                    </div>
+
+                    {provider && !provider.hasKey && !provider.hasServerKey && (
+                      <Hint bad>No API key for {provider.name} — add one in Settings › Providers.</Hint>
+                    )}
+                    {provider && !provider.isEnabled && (
+                      <Hint bad>{provider.name} is switched off in Settings › Providers.</Hint>
+                    )}
+                    {!binding.model && <Hint bad>Pick a model, or this agent cannot take a turn.</Hint>}
+                    {binding.model && !known && provider && provider.models.length > 0 && (
+                      <Hint bad>Not in {provider.name}&apos;s catalogue — sync below, or pick another.</Hint>
+                    )}
+                    {bound?.isGated && (
+                      <Hint bad>
+                        {provider?.name} lists this model but will refuse it until it is enabled for your
+                        organisation — Mistral&apos;s Labs models are toggled at admin.mistral.ai. Pick another
+                        unless you have done that.
+                      </Hint>
+                    )}
+                    {duplicated && <Hint>Another agent uses this model, so both speak under the same name.</Hint>}
+                    {result?.state === "ok" && <Hint>✓ Works — {result.text}</Hint>}
+                    {result?.state === "fail" && <Hint bad>✕ {result.text}</Hint>}
+                  </>
+                ) : (
+                  <div className="text-xs" style={{ color: "var(--muted-foreground)" }}>
+                    Removed from group chats. Click &ldquo;+ Add back&rdquo; anytime to include this agent again.
+                  </div>
                 )}
-                {provider && !provider.isEnabled && (
-                  <Hint bad>{provider.name} is switched off in Settings › Providers.</Hint>
-                )}
-                {!binding.model && <Hint bad>Pick a model, or this agent cannot take a turn.</Hint>}
-                {binding.model && !known && provider && provider.models.length > 0 && (
-                  <Hint bad>Not in {provider.name}&apos;s catalogue — sync below, or pick another.</Hint>
-                )}
-                {bound?.isGated && (
-                  <Hint bad>
-                    {provider?.name} lists this model but will refuse it until it is enabled for your
-                    organisation — Mistral&apos;s Labs models are toggled at admin.mistral.ai. Pick another
-                    unless you have done that.
-                  </Hint>
-                )}
-                {duplicated && <Hint>Another agent uses this model, so both speak under the same name.</Hint>}
-                {result?.state === "ok" && <Hint>✓ Works — {result.text}</Hint>}
-                {result?.state === "fail" && <Hint bad>✕ {result.text}</Hint>}
               </div>
             );
           })}
         </div>
       </div>
 
-      {/* Provider catalogues */}
-      <div className="text-sm font-semibold uppercase tracking-widest mb-3" style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}>
-        Provider Catalogues
+      {/* Provider catalogues — collapsed by default with search & filters so
+          large 400+ model lists never flood the page. */}
+      <div className="mb-3 flex items-center justify-between">
+        <div className="text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace" }}>
+          Provider Catalogues
+        </div>
+        <span className="text-xs" style={{ color: "var(--muted-foreground)" }}>
+          Click a provider to browse or filter models
+        </span>
       </div>
-      <div className="space-y-5">
+
+      <div className="space-y-2">
         {providers.map((p) => {
           const note = syncNote[p.id];
           const enabledCount = p.models.filter((m) => m.isEnabled).length;
+          const freeCount = p.models.filter((m) => m.isFree).length;
+          const isOpen = !!openCatalogues[p.id];
+          const query = (catalogueSearch[p.id] ?? "").trim().toLowerCase();
+          const filter = catalogueFilter[p.id] ?? "all";
+          const limit = catalogueLimit[p.id] ?? 30;
+
+          const filteredModels = isOpen
+            ? p.models.filter((m) => {
+                if (filter === "free" && !m.isFree) return false;
+                if (filter === "enabled" && !m.isEnabled) return false;
+                if (query && !m.name.toLowerCase().includes(query) && !m.id.toLowerCase().includes(query)) return false;
+                return true;
+              })
+            : [];
+          const visibleModels = filteredModels.slice(0, limit);
+          const remaining = filteredModels.length - visibleModels.length;
+
           return (
-            <div key={p.id}>
-              <div className="flex items-center gap-2 mb-2">
-                <span style={{ fontSize: 15 }}>{p.icon}</span>
-                <span className="text-sm font-semibold" style={{ color: p.color, fontFamily: "'JetBrains Mono', monospace" }}>{p.name}</span>
-                <span style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}>
-                  {p.models.length} listed · {enabledCount} on
-                </span>
-                {!p.hasKey && !p.hasServerKey && <Tag text="no key" color="#f43f5e" />}
+            <div
+              key={p.id}
+              className="rounded-xl overflow-hidden"
+              style={{ background: "var(--muted)", border: "1px solid var(--border)" }}
+            >
+              {/* Accordion header */}
+              <div className="flex items-center gap-2.5 px-3.5 py-2.5">
                 <button
+                  type="button"
+                  onClick={() => setOpenCatalogues((prev) => ({ ...prev, [p.id]: !prev[p.id] }))}
+                  className="flex flex-1 min-w-0 items-center gap-2.5 text-left cursor-pointer"
+                  style={{ background: "transparent", border: "none", padding: 0 }}
+                >
+                  <span
+                    className="text-xs flex-shrink-0 transition-transform"
+                    style={{ color: "var(--muted-foreground)", transform: isOpen ? "rotate(90deg)" : "rotate(0deg)" }}
+                  >
+                    ▸
+                  </span>
+                  <span className="text-sm font-semibold truncate" style={{ color: "var(--foreground)" }}>
+                    {p.name}
+                  </span>
+                  <span
+                    className="text-xs flex-shrink-0"
+                    style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace" }}
+                  >
+                    {p.models.length} listed · {enabledCount} on
+                    {freeCount > 0 ? ` · ${freeCount} free` : ""}
+                  </span>
+                  {!p.hasKey && !p.hasServerKey && <Tag text="no key" color="#f43f5e" />}
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => void syncModels(p)}
                   disabled={syncing[p.id]}
-                  className="ml-auto rounded-lg px-2.5 py-1 text-sm font-medium"
-                  style={{ background: p.color + "22", color: p.color, border: `1px solid ${p.color}40`, cursor: syncing[p.id] ? "wait" : "pointer", fontFamily: "'Outfit', sans-serif", fontSize: 12 }}
+                  className="rounded-lg px-2.5 py-1 text-xs font-medium flex-shrink-0 cursor-pointer"
+                  style={{
+                    background: "var(--card)",
+                    color: "var(--foreground)",
+                    border: "1px solid var(--border)",
+                    opacity: syncing[p.id] ? 0.6 : 1,
+                  }}
                 >
-                  {syncing[p.id] ? "Syncing…" : "Sync from API"}
+                  {syncing[p.id] ? "Syncing…" : "Sync"}
                 </button>
               </div>
+
               {note?.text && (
                 <div
-                  className="pl-5 mb-2 text-sm"
-                  style={{ color: note.bad ? "#f43f5e" : "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}
+                  className="px-3.5 pb-2 text-xs"
+                  style={{ color: note.bad ? "#f43f5e" : "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace" }}
                 >
                   {note.text}
                 </div>
               )}
-              <div className="grid gap-1.5 pl-5" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(320px, 1fr))" }}>
-                {p.models.length === 0 && (
-                  <div className="text-sm" style={{ gridColumn: "1 / -1", color: "var(--muted-foreground)", fontFamily: "'Outfit', sans-serif" }}>
-                    No models listed yet — add an API key, then sync.
-                  </div>
-                )}
-                {p.models.map((m) => (
-                  <div key={m.id} className="flex items-center justify-between gap-3 rounded-lg px-3 py-2" style={{ background: "var(--muted)" }}>
-                    <div className="min-w-0">
-                      <div className="text-base truncate flex items-center gap-2" style={{ color: "var(--foreground)", fontFamily: "'Outfit', sans-serif" }}>
-                        <span className="truncate">{m.name}</span>
-                        {m.isFree && <Tag text="free" color="#10b981" />}
-                        {m.isGated && <Tag text="needs opt-in" color="#f43f5e" />}
-                        {m.isReasoning && <Tag text="reasons" color="#f59e0b" />}
-                      </div>
-                      <div className="text-sm truncate" style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}>
-                        {[formatContext(m.contextWindow), m.id].filter(Boolean).join(" · ")}
-                      </div>
+
+              {/* Expanded searchable, bounded catalogue */}
+              {isOpen && (
+                <div className="border-t p-3 space-y-2.5" style={{ borderColor: "var(--border)", background: "var(--card)" }}>
+                  {p.models.length === 0 ? (
+                    <div className="text-xs py-2" style={{ color: "var(--muted-foreground)" }}>
+                      No models listed yet — add an API key in Settings › Providers, then click Sync.
                     </div>
-                    <Toggle value={m.isEnabled} onChange={() => toggleModel(p, m.id)} color={p.color} />
-                  </div>
-                ))}
-              </div>
+                  ) : (
+                    <>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="text"
+                          value={catalogueSearch[p.id] ?? ""}
+                          onChange={(e) => {
+                            setCatalogueSearch((prev) => ({ ...prev, [p.id]: e.target.value }));
+                            setCatalogueLimit((prev) => ({ ...prev, [p.id]: 30 }));
+                          }}
+                          placeholder={`Search ${p.models.length} models…`}
+                          className="flex-1 min-w-[180px] rounded-lg px-3 py-1.5 text-xs outline-none"
+                          style={{
+                            background: "var(--surface, var(--muted))",
+                            border: "1px solid var(--border)",
+                            color: "var(--foreground)",
+                          }}
+                        />
+                        <div className="flex items-center gap-1">
+                          {(
+                            [
+                              ["all", `All (${p.models.length})`],
+                              ["free", `Free (${freeCount})`],
+                              ["enabled", `Enabled (${enabledCount})`],
+                            ] as const
+                          ).map(([fId, fLabel]) => (
+                            <button
+                              key={fId}
+                              type="button"
+                              onClick={() => {
+                                setCatalogueFilter((prev) => ({ ...prev, [p.id]: fId }));
+                                setCatalogueLimit((prev) => ({ ...prev, [p.id]: 30 }));
+                              }}
+                              className="rounded-md px-2 py-1 text-xs font-medium cursor-pointer"
+                              style={{
+                                background: filter === fId ? "var(--primary)" : "var(--muted)",
+                                color: filter === fId ? "var(--primary-foreground, #fff)" : "var(--muted-foreground)",
+                                border: "none",
+                              }}
+                            >
+                              {fLabel}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="max-h-[320px] overflow-y-auto pr-1">
+                        {visibleModels.length === 0 ? (
+                          <div className="py-4 text-center text-xs" style={{ color: "var(--muted-foreground)" }}>
+                            No models match that filter.
+                          </div>
+                        ) : (
+                          <div className="grid gap-1.5" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))" }}>
+                            {visibleModels.map((m) => (
+                              <div
+                                key={m.id}
+                                className="flex items-center justify-between gap-3 rounded-lg px-3 py-2"
+                                style={{ background: "var(--muted)" }}
+                              >
+                                <div className="min-w-0">
+                                  <div className="text-sm truncate flex items-center gap-1.5" style={{ color: "var(--foreground)" }}>
+                                    <span className="truncate font-medium">{m.name}</span>
+                                    {m.isFree && <Tag text="free" color="#10b981" />}
+                                    {m.isGated && <Tag text="needs opt-in" color="#f43f5e" />}
+                                    {m.isReasoning && <Tag text="reasons" color="#f59e0b" />}
+                                  </div>
+                                  <div
+                                    className="text-xs truncate"
+                                    style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}
+                                  >
+                                    {[formatContext(m.contextWindow), m.id].filter(Boolean).join(" · ")}
+                                  </div>
+                                </div>
+                                <Toggle value={m.isEnabled} onChange={() => toggleModel(p, m.id)} color={p.color} />
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {remaining > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setCatalogueLimit((prev) => ({ ...prev, [p.id]: limit + 40 }))}
+                            className="mt-2 w-full rounded-lg py-1.5 text-xs font-medium cursor-pointer"
+                            style={{
+                              background: "var(--muted)",
+                              color: "var(--foreground)",
+                              border: "1px solid var(--border)",
+                            }}
+                          >
+                            Show more ({remaining} remaining)
+                          </button>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
             </div>
           );
         })}

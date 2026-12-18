@@ -1,11 +1,11 @@
 "use client";
 
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import { ArrowUp, Play, Plug, Shuffle } from "lucide-react";
 import { AGENTS, Agent } from "./data/agents";
-import { Topic } from "./data/topics";
-import Sidebar from "./components/Sidebar";
-import TopicBar, { PanelVisibility } from "./components/TopicBar";
-import InsightsPanel from "./components/InsightsPanel";
+import { Topic, RANDOM_TOPICS, getRandomTopic } from "./data/topics";
+import TopicBar, { PanelVisibility, ReplyMode } from "./components/TopicBar";
+import InspectorPanel from "./components/InspectorPanel";
 import MessageBubble, { Message } from "./components/MessageBubble";
 import RoomsPanel from "./components/RoomsPanel";
 import AuthModal from "./components/AuthModal";
@@ -19,7 +19,7 @@ import { useBreakpoint } from "./hooks/useBreakpoint";
 import { getCurrentUser, logout, onAuthChange, User } from "./store/auth";
 import { SUPABASE_CONFIGURED } from "./lib/supabase/config";
 import { estimateTokens, fetchProviders, MODEL_CONTEXT_LIMITS, Provider } from "./store/providers";
-import { AgentBinding, fetchBindings, loadBindings } from "./store/agent-config";
+import { AgentBinding, fetchBindings, loadBindings, setBinding } from "./store/agent-config";
 import {
   clearRoomMessages,
   compactRoomMessages,
@@ -29,6 +29,7 @@ import {
   deleteMessageRow,
   insertMessage,
   loadRooms,
+  removeRoomAgent,
   setMessagePinned,
   setMessageReactions,
   subscribeToRoomUpdates,
@@ -151,31 +152,73 @@ export default function App() {
 
   const [showSettings, setShowSettings] = useState(false);
   const [showShare, setShowShare] = useState(false);
-  const [panels, setPanels] = useState<PanelVisibility>({ rooms: true, agents: true, insights: true });
+  const [theme, setTheme] = useState<"light" | "dark">("light");
+  const [replyMode, setReplyMode] = useState<ReplyMode>("parallel");
+  const replyModeRef = useRef<ReplyMode>("parallel");
+  const [panels, setPanels] = useState<PanelVisibility>({ sidebar: true, inspector: false });
   const breakpoint = useBreakpoint();
 
-  // A panel is "docked" when it sits in the flex row beside the chat. Anything
-  // not docked slides over the chat instead, so the transcript keeps the full
-  // width on the screens that have none to spare. A tablet has room for one
-  // dock; the roster is the panel worth keeping in view during a debate.
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem("agentchat-theme");
+      if (saved === "dark" || saved === "light") {
+        setTheme(saved);
+        document.documentElement.dataset.theme = saved;
+      }
+      const savedMode = localStorage.getItem("agentchat-reply-mode");
+      if (savedMode === "parallel" || savedMode === "sequential") {
+        setReplyMode(savedMode);
+        replyModeRef.current = savedMode;
+      }
+    } catch {
+      /* ignore storage errors */
+    }
+  }, []);
+
+  function toggleReplyMode() {
+    setReplyMode((prev) => {
+      const next: ReplyMode = prev === "parallel" ? "sequential" : "parallel";
+      replyModeRef.current = next;
+      try {
+        localStorage.setItem("agentchat-reply-mode", next);
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  }
+
+  function toggleTheme() {
+    setTheme((prev) => {
+      const next = prev === "light" ? "dark" : "light";
+      document.documentElement.dataset.theme = next;
+      try {
+        localStorage.setItem("agentchat-theme", next);
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  }
+
   const isDocked = useCallback(
     (key: keyof PanelVisibility) => {
       if (breakpoint === "desktop") return true;
-      if (breakpoint === "tablet") return key === "agents";
+      if (breakpoint === "tablet") return key === "sidebar";
       return false;
     },
     [breakpoint]
   );
 
-  // Crossing a breakpoint re-seeds which panels are showing: everything on a
-  // desktop, the roster on a tablet, nothing over a phone's chat.
+  // Two clean columns on desktop (sidebar + chat), with the right inspector
+  // tucked away until opened.
   useEffect(() => {
     setPanels(
       breakpoint === "desktop"
-        ? { rooms: true, agents: true, insights: true }
+        ? { sidebar: true, inspector: false }
         : breakpoint === "tablet"
-          ? { rooms: false, agents: true, insights: false }
-          : { rooms: false, agents: false, insights: false }
+          ? { sidebar: true, inspector: false }
+          : { sidebar: false, inspector: false }
     );
   }, [breakpoint]);
 
@@ -185,8 +228,9 @@ export default function App() {
   // models can be quiet for a long time; saying which it is stops a live turn
   // from looking like a hung one.
   const [typingAgents, setTypingAgents] = useState<Map<string, TurnPhase>>(new Map());
-  const [activeAgents, setActiveAgents] = useState<Set<string>>(
-    new Set(AGENTS.map((a) => a.id))
+  const activeAgents = useMemo(
+    () => new Set(AGENTS.filter((a) => bindings[a.id]?.enabled !== false).map((a) => a.id)),
+    [bindings]
   );
   const [userInput, setUserInput] = useState("");
 
@@ -416,13 +460,21 @@ export default function App() {
    * message as they arrive. Returns false when the room should stop.
    */
   const runAgentTurn = useCallback(
-    async (roomId: string, endpoint: AgentEndpoint, topic: Topic, roster: Agent[], signal: AbortSignal) => {
+    async (
+      roomId: string,
+      endpoint: AgentEndpoint,
+      topic: Topic,
+      roster: Agent[],
+      signal: AbortSignal,
+      snapshotMessages?: Message[]
+    ) => {
       const agent = endpoint.agent;
       const room = roomsRef.current.find((r) => r.id === roomId);
       if (!room) return;
       // Include any external MCP agents currently in the room so built-in
       // debaters see their names, can @-address them, and can react to them.
       const fullRoster = [...roster, ...room.externalAgents];
+      const history = snapshotMessages ?? room.messages.filter((m) => !m.isStreaming);
 
       // Reserve the row before the first token so the message has its real
       // database id and its place in the room's sequence.
@@ -447,7 +499,7 @@ export default function App() {
       setTyping(agent.id, "waiting");
       try {
         const final = await streamAgentTurn(
-          { endpoint, topic, roster: fullRoster, messages: room.messages, signal },
+          { endpoint, topic, roster: fullRoster, messages: history, signal },
           (progress) => {
             if (!progress.text) {
               // Still thinking. Reporting *that* is the difference between a
@@ -537,6 +589,37 @@ export default function App() {
         void postSystemMessage(roomId, `⚠ ${reason}\n${agent.name} is sitting out the rest of this debate.`);
       }
 
+      async function executeOne(agent: Agent, snapshotMessages?: Message[]): Promise<boolean> {
+        const { providers: ps, bindings: bs } = configRef.current;
+        const resolved = resolveAgent(agent, ps, bs);
+        if ("error" in resolved) {
+          bench(agent, resolved.error);
+          return false;
+        }
+
+        try {
+          await runAgentTurn(roomId, resolved.endpoint, topic, roster, signal, snapshotMessages);
+          strikes.delete(agent.id);
+          return true;
+        } catch (err) {
+          if (signal.aborted) return false;
+          const detail = err instanceof Error ? err.message : String(err);
+
+          if (err instanceof TurnError && err.retryable) {
+            const strike = (strikes.get(agent.id) ?? 0) + 1;
+            strikes.set(agent.id, strike);
+            if (strike >= MAX_BUSY_ROUNDS) {
+              bench(agent, `${agent.name}'s provider stayed busy across ${strike} rounds — ${detail}`);
+            } else if (strike === 1) {
+              void postSystemMessage(roomId, `⚠ ${agent.name} is busy — ${detail}\nTrying again next round.`);
+            }
+          } else {
+            bench(agent, `${agent.name} could not respond — ${detail}`);
+          }
+          return false;
+        }
+      }
+
       while (!signal.aborted) {
         // Everyone benched means there is no debate left to run.
         if (benched.size >= roster.length) {
@@ -548,51 +631,52 @@ export default function App() {
           return;
         }
 
-        const agent = roster[turn % roster.length];
-        turn++;
-        if (benched.has(agent.id)) continue;
+        if (replyModeRef.current === "parallel") {
+          // Simultaneous wave: every active agent receives the same transcript
+          // snapshot and streams its response concurrently without waiting.
+          const eligible = roster.filter((a) => !benched.has(a.id));
+          const snapshot =
+            roomsRef.current
+              .find((r) => r.id === roomId)
+              ?.messages.filter((m) => !m.isStreaming) ?? [];
 
-        const { providers: ps, bindings: bs } = configRef.current;
-        const resolved = resolveAgent(agent, ps, bs);
-        if ("error" in resolved) {
-          bench(agent, resolved.error);
-          continue;
-        }
-
-        try {
-          await runAgentTurn(roomId, resolved.endpoint, topic, roster, signal);
-          consecutiveFailures = 0;
-          strikes.delete(agent.id);
-        } catch (err) {
+          const results = await Promise.all(eligible.map((agent) => executeOne(agent, snapshot)));
           if (signal.aborted) return;
-          const detail = err instanceof Error ? err.message : String(err);
 
-          if (err instanceof TurnError && err.retryable) {
-            // Busy, not broken. The turn already backed off and tried again,
-            // but a free endpoint can stay congested for minutes — so pass the
-            // turn on and come back to this agent next round rather than
-            // writing it off.
-            const strike = (strikes.get(agent.id) ?? 0) + 1;
-            strikes.set(agent.id, strike);
-            if (strike >= MAX_BUSY_ROUNDS) {
-              bench(agent, `${agent.name}'s provider stayed busy across ${strike} rounds — ${detail}`);
-            } else if (strike === 1) {
-              // Say it once; repeating it every round is just noise.
-              void postSystemMessage(roomId, `⚠ ${agent.name} is busy — ${detail}\nTrying again next round.`);
-            }
+          if (results.some(Boolean)) {
+            consecutiveFailures = 0;
           } else {
-            // Retrying cannot help, so the binding itself is wrong.
-            bench(agent, `${agent.name} could not respond — ${detail}`);
+            consecutiveFailures += eligible.length;
+            if (consecutiveFailures >= roster.length * 2) {
+              void postSystemMessage(
+                roomId,
+                "Debate stopped: no agent has managed a turn. Check Settings › Providers."
+              );
+              stopRoom(roomId);
+              return;
+            }
           }
+        } else {
+          // Sequential turn-by-turn mode.
+          const agent = roster[turn % roster.length];
+          turn++;
+          if (benched.has(agent.id)) continue;
 
-          consecutiveFailures++;
-          if (consecutiveFailures >= roster.length * 2) {
-            void postSystemMessage(
-              roomId,
-              "Debate stopped: no agent has managed a turn. Check Settings › Providers."
-            );
-            stopRoom(roomId);
-            return;
+          const ok = await executeOne(agent);
+          if (signal.aborted) return;
+
+          if (ok) {
+            consecutiveFailures = 0;
+          } else {
+            consecutiveFailures++;
+            if (consecutiveFailures >= roster.length * 2) {
+              void postSystemMessage(
+                roomId,
+                "Debate stopped: no agent has managed a turn. Check Settings › Providers."
+              );
+              stopRoom(roomId);
+              return;
+            }
           }
         }
 
@@ -609,7 +693,8 @@ export default function App() {
 
     const roster = agents.filter((a) => activeAgents.has(a.id));
     if (roster.length === 0) {
-      void postSystemMessage(room.id, "⚠ No agents are enabled. Turn at least one on in the agents panel.");
+      if (room.externalAgents.some((a) => a.status === "online")) return;
+      void postSystemMessage(room.id, "No built-in agents are enabled. Add one in Participants or Settings › Models, or connect an MCP agent.");
       return;
     }
 
@@ -834,12 +919,30 @@ export default function App() {
   }
 
   function toggleAgent(id: string) {
-    setActiveAgents((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) { if (next.size > 1) next.delete(id); }
-      else next.add(id);
-      return next;
-    });
+    const currentlyEnabled = bindings[id]?.enabled !== false;
+    const nextEnabled = !currentlyEnabled;
+    setBindings((prev) => ({
+      ...prev,
+      [id]: {
+        providerId: prev[id]?.providerId ?? AGENTS.find((a) => a.id === id)?.providerId ?? "openrouter",
+        model: prev[id]?.model ?? AGENTS.find((a) => a.id === id)?.model ?? "",
+        enabled: nextEnabled,
+      },
+    }));
+    void setBinding(id, { enabled: nextEnabled });
+  }
+
+  function handleRemoveExternalAgent(agentId: string) {
+    if (!activeRoomId) return;
+    const roomId = activeRoomId;
+    setRooms((prev) =>
+      prev.map((r) =>
+        r.id === roomId
+          ? { ...r, externalAgents: r.externalAgents.filter((a) => a.id !== agentId) }
+          : r
+      )
+    );
+    void removeRoomAgent(roomId, agentId);
   }
 
   function handleLogout() {
@@ -890,21 +993,18 @@ export default function App() {
   function togglePanel(key: keyof PanelVisibility) {
     setPanels((p) => {
       const open = !p[key];
-      // Docked panels toggle independently. Drawers do not: two of them
-      // stacked over the same chat would leave the top one unreachable.
       if (!open || isDocked(key)) return { ...p, [key]: open };
       const next: PanelVisibility = { ...p, [key]: true };
-      for (const other of ["rooms", "agents", "insights"] as (keyof PanelVisibility)[]) {
+      for (const other of ["sidebar", "inspector"] as (keyof PanelVisibility)[]) {
         if (other !== key && !isDocked(other)) next[other] = false;
       }
       return next;
     });
   }
 
-  // Picking a room on a phone should get the drawer out of the way.
   function handleSelectRoom(roomId: string) {
     setActiveRoomId(roomId);
-    if (!isDocked("rooms")) setPanels((p) => ({ ...p, rooms: false }));
+    if (!isDocked("sidebar")) setPanels((p) => ({ ...p, sidebar: false }));
   }
 
   // Until the mount effect has read window/localStorage we cannot know whether
@@ -937,48 +1037,40 @@ export default function App() {
     return <AuthModal onSuccess={setUser} />;
   }
 
-  // Each panel is built once and then either docked into the row or handed to
-  // a drawer, so the two layouts cannot drift apart.
-  const roomsPanel = (
+  const sidebarPanel = (
     <RoomsPanel
       rooms={rooms}
       activeRoomId={activeRoomId}
+      user={user}
+      theme={theme}
+      onToggleTheme={toggleTheme}
+      onOpenSettings={() => setShowSettings(true)}
       onSelectRoom={handleSelectRoom}
       onCreateRoom={createEmptyRoom}
       onDeleteRoom={handleDeleteRoom}
       onStopRoom={stopRoom}
       onResumeRoom={(room) => startDebateInRoom(room)}
-      onCollapse={() => togglePanel("rooms")}
+      onCollapse={() => togglePanel("sidebar")}
     />
   );
 
-  const agentsPanel = (
-    <Sidebar
+  const inspectorPanel = (
+    <InspectorPanel
       agents={agents}
       externalAgents={activeExternalAgents}
       typingAgents={typingAgents}
       activeAgents={activeAgents}
       scores={scores}
-      onToggleAgent={toggleAgent}
       messageCount={messageCount}
-      user={user}
-      onOpenSettings={() => setShowSettings(true)}
-      onCollapse={() => togglePanel("agents")}
-    />
-  );
-
-  const insightsPanel = (
-    <InsightsPanel
-      agents={roomAgents}
-      scores={scores}
+      agentModels={agentModels}
       messages={messages}
       pinnedMessages={pinnedMessages}
-      agentModels={agentModels}
-      topic={activeRoom?.topic?.title ?? ""}
-      isRunning={activeRoom?.isRunning ?? false}
+      onToggleAgent={toggleAgent}
+      onRemoveExternalAgent={handleRemoveExternalAgent}
+      onOpenSettings={() => setShowSettings(true)}
       onExport={handleExport}
       onClearChat={handleClearRoom}
-      onCollapse={() => togglePanel("insights")}
+      onClose={() => togglePanel("inspector")}
     />
   );
 
@@ -996,8 +1088,10 @@ export default function App() {
     );
   }
 
+  const mcpOnlineCount = activeExternalAgents.filter((a) => a.status === "online").length;
+
   return (
-    <div className="flex h-full w-full overflow-hidden grid-overlay" style={{ background: "var(--background)" }}>
+    <div className="flex h-full w-full overflow-hidden" style={{ background: "var(--background)" }}>
       {showSettings && (
         <SettingsModal user={user} onClose={handleSettingsClose} onLogout={handleLogout} onUserUpdate={setUser} />
       )}
@@ -1011,18 +1105,20 @@ export default function App() {
         />
       )}
 
-      {/* Left panels — docked beside the chat, or slid over it */}
-      {placePanel("rooms", "left", "Debate rooms", roomsPanel)}
-      {placePanel("agents", "left", "Agent roster", agentsPanel)}
+      {/* Left sidebar */}
+      {placePanel("sidebar", "left", "Conversations", sidebarPanel)}
 
-      {/* Main */}
-      <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
+      {/* Main chat canvas */}
+      <div className="flex-1 flex flex-col min-w-0 overflow-hidden" style={{ background: "var(--background)" }}>
         <TopicBar
           currentTopic={activeRoom?.topic ?? null}
           isRunning={activeRoom?.isRunning ?? false}
+          replyMode={replyMode}
+          onToggleReplyMode={toggleReplyMode}
+          activeAgentCount={activeAgents.size}
+          mcpOnlineCount={mcpOnlineCount}
           onStart={handleStartTopic}
           onStop={() => activeRoom && stopRoom(activeRoom.id)}
-          onNewTopic={createEmptyRoom}
           onShare={() => setShowShare(true)}
           panels={panels}
           onTogglePanel={togglePanel}
@@ -1043,142 +1139,174 @@ export default function App() {
           />
         )}
 
-        <div className="flex-1 overflow-y-auto py-4">
-          {!activeRoom && <NoRoomState onCreate={createEmptyRoom} />}
-          {activeRoom && !activeRoom.topic && <PickTopicPrompt />}
-          {activeRoom && activeRoom.topic && messages.length === 0 && !activeRoom.isRunning && (
-            <EmptyRoom topic={activeRoom.topic} onStart={() => startDebateInRoom(activeRoom)} />
-          )}
+        <div className="flex-1 overflow-y-auto">
+          {(!activeRoom || !activeRoom.topic) ? (
+            <ConversationStarter onStart={handleStartTopic} />
+          ) : (
+            <div className="mx-auto w-full max-w-3xl px-3 py-5 sm:px-6">
+              {messages.length === 0 && !activeRoom.isRunning && (
+                <EmptyRoom topic={activeRoom.topic} onStart={() => startDebateInRoom(activeRoom)} />
+              )}
 
-          {messages.map((msg) => {
-            if (msg.agentId === USER_ID) {
-              return (
-                <div key={msg.id} className="message-in px-3 py-2 sm:px-4">
-                  <div className="flex items-start gap-2 justify-end sm:gap-3">
-                    <div className="rounded-xl px-4 py-2.5 max-w-[80%] break-words text-base leading-relaxed sm:max-w-md" style={{ background: "var(--primary)", color: "#fff", fontFamily: "'Outfit', sans-serif" }}>
-                      {msg.text}
+              <div className="space-y-1">
+                {messages.map((msg) => {
+                  if (msg.agentId === USER_ID) {
+                    return (
+                      <div key={msg.id} className="message-in px-3 py-2 sm:px-4">
+                        <div className="flex items-start gap-2.5 justify-end">
+                          <div
+                            className="rounded-2xl rounded-tr-sm px-4 py-2.5 max-w-[80%] break-words text-[15px] leading-[1.55] sm:max-w-lg"
+                            style={{ background: "var(--primary)", color: "var(--primary-foreground)" }}
+                          >
+                            {msg.text}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  }
+                  if (msg.agentId === SYSTEM_ID) {
+                    return (
+                      <div
+                        key={msg.id}
+                        className="message-in mx-3 my-2 rounded-lg px-3.5 py-2.5 sm:mx-4"
+                        style={{ background: "var(--surface)", border: "1px solid var(--border)" }}
+                      >
+                        <p
+                          className="text-xs leading-relaxed whitespace-pre-line"
+                          style={{ color: "var(--muted-foreground)" }}
+                        >
+                          {msg.text}
+                        </p>
+                      </div>
+                    );
+                  }
+                  const agent: Agent | undefined =
+                    roomAgents.find((a) => a.id === msg.agentId) ??
+                    (msg.agentId.startsWith("mcp:")
+                      ? {
+                          id: msg.agentId,
+                          name: msg.agentId.slice(4),
+                          model: "MCP",
+                          providerId: "mcp",
+                          provider: "MCP",
+                          color: "#2563eb",
+                          glowClass: "",
+                          emoji: "🔌",
+                          tagline: "External MCP Agent",
+                          debateStyle: "Joins conversations over MCP",
+                        }
+                      : undefined);
+                  if (!agent) return null;
+                  const { replyToAgent, replyToText } = getReplyToInfo(msg);
+                  return (
+                    <MessageBubble
+                      key={msg.id}
+                      message={msg}
+                      agent={agent}
+                      replyToAgent={replyToAgent}
+                      replyToText={replyToText}
+                      onReact={handleReact}
+                      onPin={handlePin}
+                      roster={roomAgents}
+                      userId={USER_ID}
+                    />
+                  );
+                })}
+              </div>
+
+              {Array.from(typingAgents).map(([agentId, phase]) => {
+                const agent = agents.find((a) => a.id === agentId);
+                if (!agent) return null;
+                return (
+                  <div key={`typing-${agentId}`} className="flex items-center gap-3 px-3 py-2.5 sm:px-4">
+                    <div
+                      className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full text-xs font-semibold"
+                      style={{ background: `${agent.color}18`, color: agent.color }}
+                    >
+                      {agent.name.slice(0, 2).toUpperCase()}
                     </div>
-                    <div className="flex-shrink-0 flex items-center justify-center rounded-xl text-lg sm:text-xl" style={{ width: 34, height: 34, background: "var(--primary)", marginTop: 2 }}>
-                      {user.avatar}
+                    <div className="flex items-center gap-2">
+                      <span className="inline-flex gap-1">
+                        {[0, 1, 2].map((i) => (
+                          <span
+                            key={i}
+                            className="typing-dot h-1.5 w-1.5 rounded-full"
+                            style={{ background: agent.color }}
+                          />
+                        ))}
+                      </span>
+                      <span className="text-xs" style={{ color: "var(--muted-foreground)" }}>
+                        {agent.name} is {PHASE_LABELS[phase]}...
+                      </span>
                     </div>
                   </div>
-                </div>
-              );
-            }
-            if (msg.agentId === SYSTEM_ID) {
-              return (
-                <div key={msg.id} className="message-in px-4 py-3 mx-3 my-2 rounded-xl sm:px-6 sm:mx-4" style={{ background: "var(--muted)", border: "1px solid var(--border)" }}>
-                  <p className="text-sm leading-relaxed whitespace-pre-line" style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 13 }}>
-                    {msg.text}
-                  </p>
-                </div>
-              );
-            }
-            const agent: Agent | undefined =
-              roomAgents.find((a) => a.id === msg.agentId) ??
-              (msg.agentId.startsWith("mcp:")
-                ? {
-                    id: msg.agentId,
-                    name: msg.agentId.slice(4),
-                    model: "MCP",
-                    providerId: "mcp",
-                    provider: "MCP",
-                    color: "#8b5cf6",
-                    glowClass: "glow-violet",
-                    emoji: "🔌",
-                    tagline: "External MCP Agent",
-                    debateStyle: "Joins conversations over MCP",
-                  }
-                : undefined);
-            if (!agent) return null;
-            const { replyToAgent, replyToText } = getReplyToInfo(msg);
-            return (
-              <MessageBubble key={msg.id} message={msg} agent={agent} replyToAgent={replyToAgent} replyToText={replyToText} onReact={handleReact} onPin={handlePin} roster={roomAgents} userId={USER_ID} />
-            );
-          })}
-
-          {Array.from(typingAgents).map(([agentId, phase]) => {
-            const agent = agents.find((a) => a.id === agentId);
-            if (!agent) return null;
-            return (
-              <div key={`typing-${agentId}`} className="flex items-center gap-2 px-3 py-2 sm:gap-3 sm:px-4">
-                <div className="flex-shrink-0 flex items-center justify-center rounded-xl" style={{ width: 34, height: 34, background: `${agent.color}18`, border: `1.5px solid ${agent.color}35`, fontSize: 18 }}>
-                  {agent.emoji}
-                </div>
-                <div className="flex items-center gap-1.5 rounded-xl px-3 py-2" style={{ background: "var(--muted)" }}>
-                  {[0, 1, 2].map((i) => <div key={i} className="typing-dot rounded-full" style={{ width: 6, height: 6, background: agent.color }} />)}
-                </div>
-                <span className="text-sm truncate" style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 12 }}>
-                  {agent.name} is {PHASE_LABELS[phase]}...
-                </span>
-              </div>
-            );
-          })}
-          <div ref={chatEndRef} />
+                );
+              })}
+              <div ref={chatEndRef} />
+            </div>
+          )}
         </div>
 
-        {/* Input bar */}
-        <div
-          className="px-3 py-3 border-t sm:px-4"
-          style={{
-            borderColor: "var(--border)",
-            background: "var(--card)",
-            // Clears the home indicator on notched phones; 0 everywhere else.
-            paddingBottom: "calc(0.75rem + env(safe-area-inset-bottom))",
-          }}
-        >
-          <form onSubmit={handleUserMessage} className="flex gap-2 items-center">
-            {/* The avatar is a decorative echo of the composer — the first
-                thing to go when the row gets tight. */}
-            <div className="hidden flex-shrink-0 items-center justify-center rounded-lg text-lg sm:flex" style={{ width: 34, height: 34, background: "var(--muted)", flexShrink: 0 }}>
-              {user.avatar}
-            </div>
-            <div className="flex-1 flex items-center rounded-xl px-3 py-2" style={{ background: "var(--muted)", border: "1px solid var(--border)" }}>
-              <input
-                type="text"
-                value={userInput}
-                onChange={(e) => setUserInput(e.target.value)}
-                placeholder={activeRoom ? "Message the debate..." : "Create a room to start"}
-                disabled={!activeRoom}
-                className="flex-1 min-w-0 bg-transparent outline-none text-base"
-                // 16px is the threshold below which iOS Safari zooms in on focus.
-                style={{ color: "var(--foreground)", fontFamily: "'Outfit', sans-serif", fontSize: 16 }}
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={!userInput.trim() || !activeRoom}
-              aria-label="Send message"
-              className="rounded-xl px-3 py-2 text-base font-medium transition-all flex-shrink-0 sm:px-4"
-              style={{
-                background: userInput.trim() && activeRoom ? "var(--primary)" : "var(--muted)",
-                color: userInput.trim() && activeRoom ? "#fff" : "var(--muted-foreground)",
-                border: "none",
-                cursor: userInput.trim() && activeRoom ? "pointer" : "not-allowed",
-                fontFamily: "'Outfit', sans-serif",
-                minHeight: 38,
-              }}
-            >
-              <span className="hidden sm:inline">Send</span>
-              <span className="sm:hidden" aria-hidden="true">↑</span>
-            </button>
-            {activeRoom && !activeRoom.isRunning && activeRoom.topic && (
-              <button
-                type="button"
-                onClick={() => startDebateInRoom(activeRoom)}
-                aria-label="Resume debate"
-                className="rounded-xl px-3 py-2 text-base font-medium flex-shrink-0"
-                style={{ background: "#10b98118", color: "#10b981", border: "1px solid #10b98130", cursor: "pointer", fontFamily: "'Outfit', sans-serif", minHeight: 38 }}
+        {/* Composer (only when a room with a topic is active) */}
+        {activeRoom && activeRoom.topic && (
+          <div
+            className="border-t px-3 py-3 sm:px-6"
+            style={{
+              borderColor: "var(--border)",
+              background: "var(--background)",
+              paddingBottom: "calc(0.75rem + env(safe-area-inset-bottom))",
+            }}
+          >
+            <form onSubmit={handleUserMessage} className="mx-auto flex w-full max-w-3xl items-center gap-2">
+              <div
+                className="flex flex-1 items-center rounded-xl px-3.5 py-2 transition-colors"
+                style={{ background: "var(--surface)", border: "1px solid var(--border)" }}
               >
-                ▶
+                <input
+                  type="text"
+                  value={userInput}
+                  onChange={(e) => setUserInput(e.target.value)}
+                  placeholder="Join the conversation... (use @Name to reply directly)"
+                  className="flex-1 min-w-0 bg-transparent outline-none text-sm sm:text-[15px]"
+                  style={{ color: "var(--foreground)" }}
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={!userInput.trim()}
+                aria-label="Send message"
+                className="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-xl transition-colors cursor-pointer disabled:opacity-40"
+                style={{
+                  background: "var(--primary)",
+                  color: "var(--primary-foreground)",
+                  border: "none",
+                }}
+              >
+                <ArrowUp className="h-4 w-4" />
               </button>
-            )}
-          </form>
-        </div>
+              {!activeRoom.isRunning && (
+                <button
+                  type="button"
+                  onClick={() => startDebateInRoom(activeRoom)}
+                  title="Resume conversation"
+                  aria-label="Resume conversation"
+                  className="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-xl transition-colors cursor-pointer"
+                  style={{
+                    background: "var(--secondary)",
+                    color: "var(--foreground)",
+                    border: "1px solid var(--border)",
+                  }}
+                >
+                  <Play className="h-4 w-4" />
+                </button>
+              )}
+            </form>
+          </div>
+        )}
       </div>
 
-      {/* Right panel */}
-      {placePanel("insights", "right", "Debate insights", insightsPanel)}
+      {/* Right inspector (optional, closed by default) */}
+      {placePanel("inspector", "right", "Participants & details", inspectorPanel)}
     </div>
   );
 }
@@ -1186,17 +1314,22 @@ export default function App() {
 function SetupNotice() {
   return (
     <div className="flex flex-col items-center justify-center h-full w-full px-6 text-center sm:px-8" style={{ background: "var(--background)" }}>
-      <div className="text-6xl mb-6">🔌</div>
-      <h2 className="text-2xl font-bold mb-3" style={{ fontFamily: "'Fraunces', serif", fontStyle: "italic", color: "var(--foreground)" }}>
-        Supabase isn&apos;t connected
+      <div
+        className="mb-5 flex h-12 w-12 items-center justify-center rounded-xl"
+        style={{ background: "var(--secondary)", color: "var(--foreground)" }}
+      >
+        <Plug className="h-6 w-6" />
+      </div>
+      <h2 className="text-xl font-semibold mb-2" style={{ color: "var(--foreground)" }}>
+        Connect Supabase to get started
       </h2>
-      <p className="text-base mb-5 max-w-md leading-relaxed" style={{ color: "var(--muted-foreground)", fontFamily: "'Outfit', sans-serif" }}>
-        Accounts, debate history and provider keys all live in Supabase. Copy{" "}
-        <code>.env.example</code> to <code>.env.local</code>, fill in your project details, then restart the dev server.
+      <p className="text-sm mb-5 max-w-md leading-relaxed" style={{ color: "var(--muted-foreground)" }}>
+        Accounts, chat history, and provider keys live in Supabase. Copy{" "}
+        <code>.env.example</code> to <code>.env.local</code>, add your project keys, then restart the dev server.
       </p>
       <pre
-        className="rounded-xl px-4 py-3 text-left text-sm overflow-x-auto max-w-full"
-        style={{ background: "var(--muted)", border: "1px solid var(--border)", color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 12 }}
+        className="rounded-xl px-4 py-3 text-left text-xs overflow-x-auto max-w-full"
+        style={{ background: "var(--surface)", border: "1px solid var(--border)", color: "var(--foreground)", fontFamily: "'JetBrains Mono', monospace" }}
       >
 {`NEXT_PUBLIC_SUPABASE_URL=https://<project>.supabase.co
 NEXT_PUBLIC_SUPABASE_ANON_KEY=<anon key>
@@ -1206,58 +1339,155 @@ SUPABASE_SERVICE_ROLE_KEY=<service role key>`}
   );
 }
 
-function NoRoomState({ onCreate }: { onCreate: () => void }) {
-  return (
-    <div className="flex flex-col items-center justify-center h-full px-6 text-center sm:px-8" style={{ minHeight: 400 }}>
-      <div className="text-6xl mb-6" style={{ filter: "drop-shadow(0 0 24px rgba(124,58,237,0.4))" }}>🗂️</div>
-      <h2 className="text-2xl font-bold mb-3" style={{ fontFamily: "'Fraunces', serif", fontStyle: "italic", color: "var(--foreground)" }}>No room selected</h2>
-      <p className="text-base mb-6 max-w-xs leading-relaxed" style={{ color: "var(--muted-foreground)", fontFamily: "'Outfit', sans-serif" }}>
-        Create a new debate room or select one from the panel on the left.
-      </p>
-      <button
-        onClick={onCreate}
-        className="rounded-xl px-8 py-3 text-base font-semibold transition-all hover:opacity-90"
-        style={{ background: "var(--primary)", color: "#fff", border: "none", cursor: "pointer", fontFamily: "'Outfit', sans-serif", boxShadow: "0 0 24px rgba(124,58,237,0.35)" }}
-      >
-        + Create Room
-      </button>
-    </div>
-  );
-}
+function ConversationStarter({ onStart }: { onStart: (topic: Topic) => void }) {
+  const [customTopic, setCustomTopic] = useState("");
+  const [selectedCategory, setSelectedCategory] = useState("All");
 
-function PickTopicPrompt() {
+  const categories = ["All", "AI & Future", "Philosophy", "Science", "Society", "Economics"];
+  const filtered =
+    selectedCategory === "All"
+      ? RANDOM_TOPICS.slice(0, 6)
+      : RANDOM_TOPICS.filter((t) => t.category === selectedCategory).slice(0, 6);
+
+  function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const trimmed = customTopic.trim();
+    if (!trimmed) return;
+    onStart({
+      id: "custom-" + Date.now(),
+      title: trimmed,
+      category: "Custom",
+      prompt: trimmed,
+    });
+    setCustomTopic("");
+  }
+
   return (
-    <div className="flex flex-col items-center justify-center h-full px-6 text-center sm:px-8" style={{ minHeight: 400 }}>
-      <div className="text-5xl mb-5" style={{ filter: "drop-shadow(0 0 20px rgba(6,182,212,0.3))" }}>💬</div>
-      <h2 className="text-xl font-bold mb-2" style={{ fontFamily: "'Fraunces', serif", fontStyle: "italic", color: "var(--foreground)" }}>
-        Empty room
-      </h2>
-      <p className="text-base leading-relaxed max-w-xs" style={{ color: "var(--muted-foreground)", fontFamily: "'Outfit', sans-serif" }}>
-        Pick a topic from the <strong style={{ color: "var(--accent)" }}>Topics</strong> button above or hit <strong style={{ color: "var(--accent)" }}>🎲 Random</strong> to assign one and start the debate.
-      </p>
+    <div className="mx-auto flex min-h-full w-full max-w-2xl flex-col justify-center px-4 py-10 sm:px-6">
+      <div className="mb-6">
+        <h2 className="text-2xl font-semibold tracking-tight sm:text-3xl" style={{ color: "var(--foreground)" }}>
+          Start a group conversation
+        </h2>
+        <p className="mt-2 text-sm leading-relaxed" style={{ color: "var(--muted-foreground)" }}>
+          Ask a question or pick a topic. Your AI models and connected MCP agents will join the same room and debate it live.
+        </p>
+      </div>
+
+      {/* Primary topic input */}
+      <form onSubmit={handleSubmit} className="mb-8 flex flex-col gap-2 sm:flex-row">
+        <input
+          type="text"
+          value={customTopic}
+          onChange={(e) => setCustomTopic(e.target.value)}
+          placeholder="What should the agents discuss?"
+          className="flex-1 rounded-xl px-4 py-3 text-sm outline-none sm:text-[15px]"
+          style={{
+            background: "var(--surface)",
+            border: "1px solid var(--border)",
+            color: "var(--foreground)",
+          }}
+        />
+        <div className="flex gap-2">
+          <button
+            type="submit"
+            disabled={!customTopic.trim()}
+            className="flex-1 rounded-xl px-5 py-3 text-sm font-medium transition-colors cursor-pointer disabled:opacity-40 sm:flex-initial"
+            style={{
+              background: "var(--primary)",
+              color: "var(--primary-foreground)",
+              border: "none",
+            }}
+          >
+            Start
+          </button>
+          <button
+            type="button"
+            onClick={() => onStart(getRandomTopic())}
+            title="Pick a random topic"
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl px-3.5 py-3 text-sm font-medium transition-colors cursor-pointer"
+            style={{
+              background: "var(--surface)",
+              color: "var(--foreground)",
+              border: "1px solid var(--border)",
+            }}
+          >
+            <Shuffle className="h-4 w-4" />
+            <span>Random</span>
+          </button>
+        </div>
+      </form>
+
+      {/* Category pills */}
+      <div className="mb-3 flex items-center gap-1.5 overflow-x-auto scrollbar-hide">
+        {categories.map((cat) => (
+          <button
+            key={cat}
+            onClick={() => setSelectedCategory(cat)}
+            className="flex-shrink-0 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer"
+            style={{
+              background: selectedCategory === cat ? "var(--secondary)" : "transparent",
+              color: selectedCategory === cat ? "var(--foreground)" : "var(--muted-foreground)",
+              border: `1px solid ${selectedCategory === cat ? "var(--border)" : "transparent"}`,
+            }}
+          >
+            {cat}
+          </button>
+        ))}
+      </div>
+
+      {/* Starter topic cards */}
+      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+        {filtered.map((topic) => (
+          <button
+            key={topic.id}
+            onClick={() => onStart(topic)}
+            className="rounded-xl p-3.5 text-left transition-colors cursor-pointer"
+            style={{
+              background: "var(--surface)",
+              border: "1px solid var(--border)",
+            }}
+          >
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <span className="text-sm font-medium line-clamp-1" style={{ color: "var(--foreground)" }}>
+                {topic.title}
+              </span>
+            </div>
+            <p className="text-xs leading-relaxed line-clamp-2" style={{ color: "var(--muted-foreground)" }}>
+              {topic.prompt}
+            </p>
+          </button>
+        ))}
+      </div>
     </div>
   );
 }
 
 function EmptyRoom({ topic, onStart }: { topic: Topic; onStart: () => void }) {
   return (
-    <div className="flex flex-col items-center justify-center h-full px-6 text-center sm:px-8" style={{ minHeight: 400 }}>
-      <div className="text-6xl mb-5" style={{ filter: "drop-shadow(0 0 20px rgba(124,58,237,0.3))" }}>🤖</div>
-      <span className="text-sm px-2 py-0.5 rounded-full mb-3" style={{ background: "var(--primary)", color: "#fff", fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}>
+    <div className="flex flex-col items-center justify-center py-16 text-center">
+      <span
+        className="mb-3 rounded-md px-2.5 py-1 text-xs font-medium"
+        style={{ background: "var(--secondary)", color: "var(--muted-foreground)" }}
+      >
         {topic.category}
       </span>
-      <h2 className="text-xl font-bold mb-3" style={{ fontFamily: "'Fraunces', serif", fontStyle: "italic", color: "var(--foreground)", maxWidth: 360 }}>
+      <h2 className="mb-2 max-w-md text-xl font-semibold" style={{ color: "var(--foreground)" }}>
         {topic.title}
       </h2>
-      <p className="text-base mb-6 max-w-sm leading-relaxed" style={{ color: "var(--muted-foreground)", fontFamily: "'Outfit', sans-serif" }}>
+      <p className="mb-6 max-w-md text-sm leading-relaxed" style={{ color: "var(--muted-foreground)" }}>
         {topic.prompt}
       </p>
       <button
         onClick={onStart}
-        className="rounded-xl px-8 py-3 text-base font-semibold transition-all hover:opacity-90"
-        style={{ background: "var(--primary)", color: "#fff", border: "none", cursor: "pointer", fontFamily: "'Outfit', sans-serif", boxShadow: "0 0 20px rgba(124,58,237,0.3)" }}
+        className="inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-medium transition-colors cursor-pointer"
+        style={{
+          background: "var(--primary)",
+          color: "var(--primary-foreground)",
+          border: "none",
+        }}
       >
-        ▶ Start Debate
+        <Play className="h-4 w-4" />
+        Start conversation
       </button>
     </div>
   );

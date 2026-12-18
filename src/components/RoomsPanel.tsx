@@ -1,11 +1,27 @@
 "use client";
 
 import { useState } from "react";
+import {
+  MessageSquare,
+  Moon,
+  PanelLeftClose,
+  Play,
+  Plus,
+  Settings,
+  Square,
+  Sun,
+  Trash2,
+} from "lucide-react";
 import { Room } from "../App";
+import { User } from "../store/auth";
 
 interface RoomsPanelProps {
   rooms: Room[];
   activeRoomId: string | null;
+  user: User;
+  theme: "light" | "dark";
+  onToggleTheme: () => void;
+  onOpenSettings: () => void;
   onSelectRoom: (id: string) => void;
   onCreateRoom: () => void;
   onDeleteRoom: (id: string) => void;
@@ -17,6 +33,10 @@ interface RoomsPanelProps {
 export default function RoomsPanel({
   rooms,
   activeRoomId,
+  user,
+  theme,
+  onToggleTheme,
+  onOpenSettings,
   onSelectRoom,
   onCreateRoom,
   onDeleteRoom,
@@ -27,200 +47,250 @@ export default function RoomsPanel({
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
 
-  const liveCount = rooms.filter((r) => r.isRunning).length;
-
   return (
     <aside
-      // Fills its drawer below lg; pins to its docked width from lg up.
-      className="flex w-full flex-col border-r overflow-hidden lg:w-[220px] lg:min-w-[220px] lg:flex-shrink-0"
-      style={{ background: "var(--background)", borderColor: "var(--border)" }}
+      className="flex h-full w-full flex-col border-r overflow-hidden lg:w-[260px] lg:min-w-[260px] lg:flex-shrink-0"
+      style={{ background: "var(--surface)", borderColor: "var(--border)" }}
     >
-      {/* Header */}
-      <div className="flex items-center gap-2 px-3 py-4 border-b" style={{ borderColor: "var(--border)" }}>
-        <div className="flex-1 min-w-0">
-          <div className="text-base font-semibold" style={{ fontFamily: "'Outfit', sans-serif", color: "var(--foreground)" }}>
-            Debate Rooms
+      {/* Brand header */}
+      <div className="flex items-center justify-between px-3.5 h-14 flex-shrink-0">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div
+            className="flex h-7 w-7 items-center justify-center rounded-lg flex-shrink-0"
+            style={{ background: "var(--primary)", color: "var(--primary-foreground)" }}
+          >
+            <MessageSquare className="h-4 w-4" strokeWidth={2} />
           </div>
-          <div className="text-sm mt-0.5 flex items-center gap-1.5" style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 12 }}>
-            {liveCount > 0 && (
-              <span className="flex items-center gap-1">
-                <span className="rounded-full status-active" style={{ display: "inline-block", width: 5, height: 5, background: "#10b981" }} />
-                {liveCount} live ·{" "}
-              </span>
-            )}
-            {rooms.length} room{rooms.length !== 1 ? "s" : ""}
-          </div>
+          <span
+            className="text-sm font-semibold tracking-tight truncate"
+            style={{ color: "var(--foreground)" }}
+          >
+            AgentChat
+          </span>
         </div>
         <button
-          onClick={onCreateRoom}
-          title="New room"
-          className="flex items-center justify-center rounded-lg transition-all hover:opacity-80"
-          style={{ width: 30, height: 30, background: "var(--primary)", color: "#fff", border: "none", cursor: "pointer", fontSize: 18, fontWeight: 600 }}
-        >
-          +
-        </button>
-        <button
           onClick={onCollapse}
-          title="Hide rooms panel"
-          className="flex items-center justify-center rounded-lg transition-all hover:bg-white/10"
-          style={{ width: 28, height: 28, background: "transparent", border: "none", cursor: "pointer", color: "var(--muted-foreground)", fontSize: 15 }}
+          title="Collapse sidebar"
+          aria-label="Collapse sidebar"
+          className="flex h-8 w-8 items-center justify-center rounded-lg transition-colors cursor-pointer"
+          style={{ color: "var(--muted-foreground)", background: "transparent", border: "none" }}
         >
-          ◀
+          <PanelLeftClose className="h-4 w-4" />
+        </button>
+      </div>
+
+      {/* Primary action */}
+      <div className="px-3 pb-3">
+        <button
+          onClick={onCreateRoom}
+          className="flex w-full items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-medium transition-colors cursor-pointer"
+          style={{
+            background: "var(--card)",
+            color: "var(--foreground)",
+            border: "1px solid var(--border)",
+          }}
+        >
+          <Plus className="h-4 w-4" />
+          New chat
         </button>
       </div>
 
       {/* Room list */}
-      <div className="flex-1 overflow-y-auto py-2">
-        {rooms.length === 0 && (
-          <div className="flex flex-col items-center justify-center py-10 px-4 text-center">
-            <div className="text-3xl mb-3">🗂️</div>
-            <p className="text-sm leading-relaxed" style={{ color: "var(--muted-foreground)", fontFamily: "'Outfit', sans-serif" }}>
-              No rooms yet. Hit + to create your first debate room.
+      <div className="flex-1 overflow-y-auto px-2 pb-3">
+        <div
+          className="px-2 pb-1.5 pt-1 text-xs font-medium"
+          style={{ color: "var(--muted-foreground)" }}
+        >
+          Conversations
+        </div>
+
+        {rooms.length === 0 ? (
+          <div className="px-3 py-8 text-center">
+            <p className="text-xs leading-relaxed" style={{ color: "var(--muted-foreground)" }}>
+              No conversations yet. Start a new chat or pick a topic to begin.
             </p>
           </div>
-        )}
+        ) : (
+          <div className="space-y-0.5">
+            {rooms.map((room) => {
+              const isActive = room.id === activeRoomId;
+              const isHovered = hoveredId === room.id;
+              const isConfirming = confirmDelete === room.id;
+              const msgCount = room.messages.filter((m) => m.agentId !== "__system__").length;
+              const mcpOnline = room.externalAgents.filter((a) => a.status === "online").length;
 
-        {rooms.map((room) => {
-          const isActive = room.id === activeRoomId;
-          const isHovered = hoveredId === room.id;
-          const isConfirming = confirmDelete === room.id;
-          const msgCount = room.messages.filter((m) => m.agentId !== "__user__").length;
-          const timeAgo = formatTimeAgo(room.createdAt);
-
-          return (
-            <div
-              key={room.id}
-              className="mx-2 mb-1 rounded-lg overflow-hidden transition-all duration-150"
-              style={{
-                background: isActive ? "var(--muted)" : "transparent",
-                border: isActive ? "1px solid var(--border)" : "1px solid transparent",
-              }}
-              onMouseEnter={() => setHoveredId(room.id)}
-              onMouseLeave={() => { setHoveredId(null); setConfirmDelete(null); }}
-            >
-              <button
-                onClick={() => onSelectRoom(room.id)}
-                className="w-full text-left px-3 py-2.5 transition-colors"
-                style={{ background: "transparent", border: "none", cursor: "pointer" }}
-              >
-                {/* Title row */}
-                <div className="flex items-start justify-between gap-1">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    {room.isRunning && (
-                      <span
-                        className="rounded-full flex-shrink-0 status-active"
-                        style={{ width: 6, height: 6, background: "#10b981", display: "inline-block" }}
-                      />
-                    )}
-                    <span
-                      className="text-sm font-medium leading-snug line-clamp-2"
-                      style={{
-                        color: room.topic ? (isActive ? "var(--foreground)" : "var(--muted-foreground)") : "var(--muted-foreground)",
-                        fontFamily: "'Outfit', sans-serif",
-                        fontStyle: room.topic ? "normal" : "italic",
-                      }}
-                    >
-                      {room.topic ? room.topic.title : "No topic yet"}
-                    </span>
-                  </div>
-                  {room.unread > 0 && !isActive && (
-                    <span
-                      className="flex-shrink-0 rounded-full text-sm px-1.5 py-0.5"
-                      style={{ background: "var(--primary)", color: "#fff", fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}
-                    >
-                      {room.unread}
-                    </span>
-                  )}
-                </div>
-
-                {/* Meta row */}
-                <div className="flex items-center justify-between mt-1.5">
-                  {room.topic && (
-                    <span
-                      className="text-sm px-1.5 py-0.5 rounded"
-                      style={{ background: "var(--secondary)", color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}
-                    >
-                      {room.topic.category}
-                    </span>
-                  )}
-                  <span
-                    className="text-sm"
-                    style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}
+              return (
+                <div
+                  key={room.id}
+                  className="group relative rounded-lg transition-colors"
+                  style={{
+                    background: isActive ? "var(--secondary)" : "transparent",
+                  }}
+                  onMouseEnter={() => setHoveredId(room.id)}
+                  onMouseLeave={() => {
+                    setHoveredId(null);
+                    setConfirmDelete(null);
+                  }}
+                >
+                  <button
+                    onClick={() => onSelectRoom(room.id)}
+                    className="w-full text-left px-2.5 py-2 cursor-pointer"
+                    style={{ background: "transparent", border: "none" }}
                   >
-                    {msgCount} msg
-                  </span>
-                </div>
+                    <div className="flex items-center gap-2 min-w-0">
+                      {room.isRunning && (
+                        <span
+                          className="h-2 w-2 rounded-full flex-shrink-0 status-active"
+                          style={{ background: "var(--success)" }}
+                          aria-label="Running"
+                        />
+                      )}
+                      <span
+                        className="text-sm truncate flex-1"
+                        style={{
+                          color: isActive ? "var(--foreground)" : "var(--secondary-foreground)",
+                          fontWeight: isActive ? 500 : 400,
+                        }}
+                      >
+                        {room.topic ? room.topic.title : "Untitled chat"}
+                      </span>
+                      {room.unread > 0 && !isActive && (
+                        <span
+                          className="flex-shrink-0 rounded-full px-1.5 py-0.5 text-[11px] font-medium"
+                          style={{ background: "var(--accent)", color: "var(--accent-foreground)" }}
+                        >
+                          {room.unread}
+                        </span>
+                      )}
+                    </div>
 
-                <div
-                  className="text-sm mt-1"
-                  style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 11, opacity: 0.7 }}
-                >
-                  {timeAgo}
-                </div>
-              </button>
+                    <div
+                      className="mt-0.5 flex items-center gap-2 text-xs"
+                      style={{ color: "var(--muted-foreground)" }}
+                    >
+                      <span>{msgCount} {msgCount === 1 ? "msg" : "msgs"}</span>
+                      <span>·</span>
+                      <span>{formatTimeAgo(room.createdAt)}</span>
+                      {mcpOnline > 0 && (
+                        <>
+                          <span>·</span>
+                          <span style={{ color: "var(--accent)" }}>{mcpOnline} MCP</span>
+                        </>
+                      )}
+                    </div>
+                  </button>
 
-              {/* Room controls (on hover) */}
-              {(isHovered || isActive) && (
-                <div
-                  className="flex items-center gap-1 px-2 pb-2"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  {room.isRunning ? (
-                    <button
-                      onClick={() => onStopRoom(room.id)}
-                      className="flex items-center gap-1 rounded px-2 py-0.5 text-sm transition-all hover:opacity-80"
-                      style={{ background: "#f43f5e18", color: "#f43f5e", border: "1px solid #f43f5e30", cursor: "pointer", fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}
+                  {(isHovered || isActive) && (
+                    <div
+                      className="flex items-center justify-end gap-1 px-2 pb-1.5"
+                      onClick={(e) => e.stopPropagation()}
                     >
-                      ⏹ Stop
-                    </button>
-                  ) : room.topic ? (
-                    <button
-                      onClick={() => onResumeRoom(room)}
-                      className="flex items-center gap-1 rounded px-2 py-0.5 text-sm transition-all hover:opacity-80"
-                      style={{ background: "#10b98118", color: "#10b981", border: "1px solid #10b98130", cursor: "pointer", fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}
-                    >
-                      ▶ Start
-                    </button>
-                  ) : (
-                    <span
-                      className="text-sm px-2 py-0.5 rounded"
-                      style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 11, fontStyle: "italic" }}
-                    >
-                      pick topic first
-                    </span>
+                      {room.isRunning ? (
+                        <button
+                          onClick={() => onStopRoom(room.id)}
+                          aria-label="Stop conversation"
+                          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors cursor-pointer"
+                          style={{
+                            background: "transparent",
+                            color: "var(--destructive)",
+                            border: "1px solid var(--border)",
+                          }}
+                        >
+                          <Square className="h-3 w-3" />
+                          Stop
+                        </button>
+                      ) : room.topic ? (
+                        <button
+                          onClick={() => onResumeRoom(room)}
+                          aria-label="Start conversation"
+                          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors cursor-pointer"
+                          style={{
+                            background: "transparent",
+                            color: "var(--foreground)",
+                            border: "1px solid var(--border)",
+                          }}
+                        >
+                          <Play className="h-3 w-3" />
+                          Run
+                        </button>
+                      ) : null}
+
+                      {isConfirming ? (
+                        <button
+                          onClick={() => onDeleteRoom(room.id)}
+                          className="rounded-md px-2 py-1 text-xs font-medium cursor-pointer"
+                          style={{
+                            background: "var(--destructive)",
+                            color: "#fff",
+                            border: "none",
+                          }}
+                        >
+                          Delete
+                        </button>
+                      ) : (
+                        <button
+                          onClick={() => setConfirmDelete(room.id)}
+                          title="Delete conversation"
+                          aria-label="Delete conversation"
+                          className="flex h-6 w-6 items-center justify-center rounded-md transition-colors cursor-pointer"
+                          style={{
+                            background: "transparent",
+                            color: "var(--muted-foreground)",
+                            border: "none",
+                          }}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
                   )}
-
-                  {isConfirming ? (
-                    <button
-                      onClick={() => onDeleteRoom(room.id)}
-                      className="flex items-center gap-1 rounded px-2 py-0.5 text-sm transition-all"
-                      style={{ background: "#f43f5e", color: "#fff", border: "none", cursor: "pointer", fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}
-                    >
-                      Confirm
-                    </button>
-                  ) : (
-                    <button
-                      onClick={() => setConfirmDelete(room.id)}
-                      className="flex items-center justify-center rounded px-1.5 py-0.5 text-sm transition-all hover:opacity-80"
-                      style={{ background: "var(--secondary)", color: "var(--muted-foreground)", border: "1px solid var(--border)", cursor: "pointer", fontFamily: "'JetBrains Mono', monospace", fontSize: 12 }}
-                      title="Delete room"
-                    >
-                      🗑
-                    </button>
-                  )}
                 </div>
-              )}
-            </div>
-          );
-        })}
+              );
+            })}
+          </div>
+        )}
       </div>
 
-      {/* Bottom hint */}
+      {/* Footer: Profile, Settings, Theme toggle */}
       <div
-        className="px-3 py-3 border-t text-sm text-center"
-        style={{ borderColor: "var(--border)", color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}
+        className="flex items-center gap-1.5 border-t px-2.5 py-2.5 flex-shrink-0"
+        style={{ borderColor: "var(--border)" }}
       >
-        Rooms run independently
+        <button
+          onClick={onOpenSettings}
+          className="flex flex-1 min-w-0 items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition-colors cursor-pointer"
+          style={{ background: "transparent", border: "none" }}
+        >
+          <div
+            className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full text-sm font-medium"
+            style={{ background: "var(--secondary)", color: "var(--foreground)" }}
+          >
+            {user.avatar}
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-medium truncate" style={{ color: "var(--foreground)" }}>
+              {user.name}
+            </div>
+            <div className="text-xs truncate" style={{ color: "var(--muted-foreground)" }}>
+              Settings & MCP
+            </div>
+          </div>
+          <Settings className="h-4 w-4 flex-shrink-0" style={{ color: "var(--muted-foreground)" }} />
+        </button>
+
+        <button
+          onClick={onToggleTheme}
+          title={theme === "light" ? "Switch to dark mode" : "Switch to light mode"}
+          aria-label={theme === "light" ? "Switch to dark mode" : "Switch to light mode"}
+          className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer"
+          style={{
+            background: "transparent",
+            color: "var(--muted-foreground)",
+            border: "1px solid var(--border)",
+          }}
+        >
+          {theme === "light" ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
+        </button>
       </div>
     </aside>
   );
@@ -231,5 +301,7 @@ function formatTimeAgo(date: Date): string {
   const mins = Math.floor(diff / 60000);
   if (mins < 1) return "just now";
   if (mins < 60) return `${mins}m ago`;
-  return `${Math.floor(mins / 60)}h ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  return `${Math.floor(hrs / 24)}d ago`;
 }
