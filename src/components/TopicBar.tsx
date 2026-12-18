@@ -29,6 +29,7 @@ interface TopicBarProps {
   activeAgentCount: number;
   mcpOnlineCount: number;
   onStart: (topic: Topic) => void;
+  onResume: () => void;
   onStop: () => void;
   onShare: () => void;
   panels: PanelVisibility;
@@ -44,6 +45,7 @@ export default function TopicBar({
   activeAgentCount,
   mcpOnlineCount,
   onStart,
+  onResume,
   onStop,
   onShare,
   panels,
@@ -151,7 +153,7 @@ export default function TopicBar({
           ) : (
             currentTopic && (
               <button
-                onClick={() => onStart(currentTopic)}
+                onClick={onResume}
                 aria-label="Resume conversation"
                 className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors cursor-pointer sm:px-3"
                 style={{

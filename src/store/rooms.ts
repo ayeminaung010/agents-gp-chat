@@ -351,6 +351,7 @@ export interface RoomRealtimeHandlers {
   onExternalAgentDelete: (roomId: string, agentId: string) => void;
   onRoomInsert: (room: StoredRoom) => void;
   onRoomUpdate: (roomId: string, patch: { topic: Topic | null; contextLimit: number; autoCompact: boolean }) => void;
+  onSync?: (rooms: StoredRoom[]) => void;
 }
 
 type RealtimeChangePayload = { new: Record<string, unknown>; old: Record<string, unknown> };
@@ -359,89 +360,170 @@ type RealtimeChangePayload = { new: Record<string, unknown>; old: Record<string,
  * Subscribes to live Supabase Realtime updates for rooms, messages, and
  * external MCP agents so external agents joining or speaking appear in the UI
  * immediately without refreshing.
+ *
+ * Also syncs on reconnect and falls back to lightweight polling whenever the
+ * WebSocket channel is not actively subscribed (e.g. transient network drops
+ * or strict proxies), so MCP messages never stall waiting for a page reload.
  */
 export function subscribeToRoomUpdates(handlers: RoomRealtimeHandlers): () => void {
   const supabase = supabaseBrowser();
-  const channel = supabase
-    .channel("agentchat-live")
-    .on(
-      "postgres_changes",
-      { event: "INSERT", schema: "public", table: "messages" },
-      (payload: RealtimeChangePayload) => {
-        const row = payload.new as unknown as (MessageRow & { room_id?: string; superseded_by?: string | null }) | null;
-        if (!row?.room_id || row.superseded_by) return;
-        handlers.onMessageInsert(row.room_id, toMessage(row));
+  let disposed = false;
+  let subscribed = false;
+  let hasSubscribedOnce = false;
+  let syncing = false;
+  let pollTimer: ReturnType<typeof setInterval> | null = null;
+  let channel: ReturnType<typeof supabase.channel> | null = null;
+
+  async function syncNow() {
+    if (disposed || syncing || !handlers.onSync) return;
+    syncing = true;
+    try {
+      const latest = await loadRooms();
+      if (!disposed) handlers.onSync(latest);
+    } catch {
+      /* ignore transient fetch errors */
+    } finally {
+      syncing = false;
+    }
+  }
+
+  function startFallbackPolling() {
+    if (pollTimer || !handlers.onSync) return;
+    pollTimer = setInterval(() => {
+      if (!subscribed && !disposed && document.visibilityState === "visible") {
+        void syncNow();
       }
-    )
-    .on(
-      "postgres_changes",
-      { event: "UPDATE", schema: "public", table: "messages" },
-      (payload: RealtimeChangePayload) => {
-        const row = payload.new as unknown as (MessageRow & { room_id?: string; superseded_by?: string | null }) | null;
-        if (!row?.room_id || row.superseded_by) return;
-        handlers.onMessageUpdate(row.room_id, toMessage(row));
+    }, 3000);
+  }
+
+  function stopFallbackPolling() {
+    if (!pollTimer) return;
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+
+  const handleVisibility = () => {
+    if (document.visibilityState === "visible" && !disposed) {
+      void syncNow();
+    }
+  };
+  document.addEventListener("visibilitychange", handleVisibility);
+
+  // Start polling until the Realtime WebSocket confirms SUBSCRIBED.
+  startFallbackPolling();
+
+  void (async () => {
+    try {
+      const { data } = await supabase.auth.getSession();
+      if (data.session?.access_token) {
+        await supabase.realtime.setAuth(data.session.access_token);
       }
-    )
-    .on(
-      "postgres_changes",
-      { event: "INSERT", schema: "public", table: "room_agents" },
-      (payload: RealtimeChangePayload) => {
-        const row = payload.new as unknown as RoomAgentRow | null;
-        if (!row?.room_id || !row.agent_id) return;
-        handlers.onExternalAgentUpsert(row.room_id, toExternalAgent(row));
-      }
-    )
-    .on(
-      "postgres_changes",
-      { event: "UPDATE", schema: "public", table: "room_agents" },
-      (payload: RealtimeChangePayload) => {
-        const row = payload.new as unknown as RoomAgentRow | null;
-        if (!row?.room_id || !row.agent_id) return;
-        handlers.onExternalAgentUpsert(row.room_id, toExternalAgent(row));
-      }
-    )
-    .on(
-      "postgres_changes",
-      { event: "DELETE", schema: "public", table: "room_agents" },
-      (payload: RealtimeChangePayload) => {
-        const row = payload.old as { room_id?: string; agent_id?: string } | null;
-        if (!row?.room_id || !row.agent_id) return;
-        handlers.onExternalAgentDelete(row.room_id, row.agent_id);
-      }
-    )
-    .on(
-      "postgres_changes",
-      { event: "INSERT", schema: "public", table: "rooms" },
-      (payload: RealtimeChangePayload) => {
-        const row = payload.new as unknown as RoomRow | null;
-        if (!row?.id) return;
-        handlers.onRoomInsert({
-          id: row.id,
-          topic: toTopic(row),
-          messages: [],
-          externalAgents: [],
-          contextLimit: row.context_limit,
-          autoCompact: row.auto_compact,
-          createdAt: new Date(row.created_at),
-        });
-      }
-    )
-    .on(
-      "postgres_changes",
-      { event: "UPDATE", schema: "public", table: "rooms" },
-      (payload: RealtimeChangePayload) => {
-        const row = payload.new as unknown as RoomRow | null;
-        if (!row?.id) return;
-        handlers.onRoomUpdate(row.id, {
-          topic: toTopic(row),
-          contextLimit: row.context_limit,
-          autoCompact: row.auto_compact,
-        });
-      }
-    )
-    .subscribe();
+    } catch {
+      /* fall through and let the channel use its existing token */
+    }
+    if (disposed) return;
+
+    channel = supabase
+      .channel(`agentchat-live-${Date.now()}`)
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "messages" },
+        (payload: RealtimeChangePayload) => {
+          const row = payload.new as unknown as (MessageRow & { room_id?: string; superseded_by?: string | null }) | null;
+          if (!row?.room_id || row.superseded_by) return;
+          handlers.onMessageInsert(row.room_id, toMessage(row));
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "UPDATE", schema: "public", table: "messages" },
+        (payload: RealtimeChangePayload) => {
+          const row = payload.new as unknown as (MessageRow & { room_id?: string; superseded_by?: string | null }) | null;
+          if (!row?.room_id || row.superseded_by) return;
+          handlers.onMessageUpdate(row.room_id, toMessage(row));
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "room_agents" },
+        (payload: RealtimeChangePayload) => {
+          const row = payload.new as unknown as RoomAgentRow | null;
+          if (!row?.room_id || !row.agent_id) return;
+          handlers.onExternalAgentUpsert(row.room_id, toExternalAgent(row));
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "UPDATE", schema: "public", table: "room_agents" },
+        (payload: RealtimeChangePayload) => {
+          const row = payload.new as unknown as RoomAgentRow | null;
+          if (!row?.room_id || !row.agent_id) return;
+          handlers.onExternalAgentUpsert(row.room_id, toExternalAgent(row));
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "DELETE", schema: "public", table: "room_agents" },
+        (payload: RealtimeChangePayload) => {
+          const row = payload.old as { room_id?: string; agent_id?: string } | null;
+          if (!row?.room_id || !row.agent_id) return;
+          handlers.onExternalAgentDelete(row.room_id, row.agent_id);
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "rooms" },
+        (payload: RealtimeChangePayload) => {
+          const row = payload.new as unknown as RoomRow | null;
+          if (!row?.id) return;
+          handlers.onRoomInsert({
+            id: row.id,
+            topic: toTopic(row),
+            messages: [],
+            externalAgents: [],
+            contextLimit: row.context_limit,
+            autoCompact: row.auto_compact,
+            createdAt: new Date(row.created_at),
+          });
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "UPDATE", schema: "public", table: "rooms" },
+        (payload: RealtimeChangePayload) => {
+          const row = payload.new as unknown as RoomRow | null;
+          if (!row?.id) return;
+          handlers.onRoomUpdate(row.id, {
+            topic: toTopic(row),
+            contextLimit: row.context_limit,
+            autoCompact: row.auto_compact,
+          });
+        }
+      )
+      .subscribe((status: string) => {
+        if (disposed) return;
+        if (status === "SUBSCRIBED") {
+          subscribed = true;
+          stopFallbackPolling();
+          if (hasSubscribedOnce) {
+            // Reconnected after a drop — catch up on anything missed.
+            void syncNow();
+          }
+          hasSubscribedOnce = true;
+        } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
+          subscribed = false;
+          startFallbackPolling();
+        }
+      });
+  })();
 
   return () => {
-    void supabase.removeChannel(channel);
+    disposed = true;
+    subscribed = false;
+    stopFallbackPolling();
+    document.removeEventListener("visibilitychange", handleVisibility);
+    if (channel) {
+      void supabase.removeChannel(channel);
+    }
   };
 }

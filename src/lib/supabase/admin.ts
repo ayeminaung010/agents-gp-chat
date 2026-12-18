@@ -10,7 +10,7 @@ import { SUPABASE_URL } from "./config";
  * only, and the env var has no NEXT_PUBLIC_ prefix.
  */
 export function supabaseAdmin() {
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
   if (!SUPABASE_URL || !serviceKey) {
     throw new Error(
       "Server-side Supabase is not configured. Set NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY."

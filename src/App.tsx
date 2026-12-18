@@ -346,6 +346,40 @@ export default function App() {
           prev.map((r) => (r.id === roomId ? { ...r, ...patch } : r))
         );
       },
+      onSync(stored) {
+        setRooms((prev) => {
+          const prevById = new Map(prev.map((r) => [r.id, r]));
+          return stored.map((incoming) => {
+            const existing = prevById.get(incoming.id);
+            if (!existing) {
+              return { ...incoming, isRunning: false, unread: 0 };
+            }
+            // Keep any currently streaming local bubbles intact while merging
+            // persisted messages (such as new MCP agent turns).
+            const streamingById = new Map(
+              existing.messages.filter((m) => m.isStreaming).map((m) => [m.id, m])
+            );
+            const merged = incoming.messages
+              .filter((m) => m.text.trim().length > 0 || streamingById.has(m.id))
+              .map((m) => {
+                const live = streamingById.get(m.id);
+                return live ? { ...live, reactions: m.reactions, isPinned: m.isPinned } : m;
+              });
+            const seen = new Set(merged.map((m) => m.id));
+            for (const live of streamingById.values()) {
+              if (!seen.has(live.id)) merged.push(live);
+            }
+            return {
+              ...existing,
+              topic: incoming.topic,
+              externalAgents: incoming.externalAgents,
+              contextLimit: incoming.contextLimit,
+              autoCompact: incoming.autoCompact,
+              messages: merged,
+            };
+          });
+        });
+      },
     });
 
     return unsubscribe;
@@ -414,6 +448,7 @@ export default function App() {
     setRooms((prev) =>
       prev.map((r) => {
         if (r.id !== roomId) return r;
+        if (r.messages.some((m) => m.id === msg.id)) return r;
         const unread = activeRoomId === roomId ? 0 : r.unread + 1;
         return { ...r, messages: [...r.messages, msg], unread };
       })
@@ -758,7 +793,7 @@ export default function App() {
   async function createEmptyRoom() {
     const room = await createRoom(null);
     if (!room) return;
-    setRooms((prev) => [...prev, room]);
+    setRooms((prev) => (prev.some((r) => r.id === room.id) ? prev : [...prev, room]));
     setActiveRoomId(room.id);
   }
 
@@ -774,7 +809,7 @@ export default function App() {
 
     const room = await createRoom(topic);
     if (!room) return;
-    setRooms((prev) => [...prev, room]);
+    setRooms((prev) => (prev.some((r) => r.id === room.id) ? prev : [...prev, room]));
     setActiveRoomId(room.id);
     startDebateInRoom(room);
   }
@@ -896,7 +931,11 @@ export default function App() {
       isPinned: false,
     };
     setRooms((prev) =>
-      prev.map((r) => (r.id === roomId ? { ...r, messages: [...r.messages, msg] } : r))
+      prev.map((r) => {
+        if (r.id !== roomId) return r;
+        if (r.messages.some((m) => m.id === msg.id)) return r;
+        return { ...r, messages: [...r.messages, msg] };
+      })
     );
 
     // A live debate picks the message up on the next turn; an idle room with a
@@ -1118,6 +1157,7 @@ export default function App() {
           activeAgentCount={activeAgents.size}
           mcpOnlineCount={mcpOnlineCount}
           onStart={handleStartTopic}
+          onResume={() => activeRoom && startDebateInRoom(activeRoom)}
           onStop={() => activeRoom && stopRoom(activeRoom.id)}
           onShare={() => setShowShare(true)}
           panels={panels}
