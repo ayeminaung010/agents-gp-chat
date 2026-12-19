@@ -17,17 +17,26 @@ import { Message } from "../components/MessageBubble";
 import { Topic } from "../data/topics";
 import { Agent } from "../data/agents";
 import { normaliseReactions, type Reactions } from "../data/reactions";
+import {
+  normalizeExternalAgentStatus,
+  normalizeRoomMode,
+  type ExternalAgentStatus,
+  type RoomMode,
+} from "../lib/collab";
 import { USER_ID } from "../lib/debate";
 
 export interface ExternalAgent extends Agent {
   isExternal: true;
-  status: "online" | "left";
+  role: string;
+  status: ExternalAgentStatus;
   clientName: string;
   joinedAt: Date;
+  lastSeenAt: Date;
 }
 
 export interface StoredRoom {
   id: string;
+  mode: RoomMode;
   topic: Topic | null;
   messages: Message[];
   externalAgents: ExternalAgent[];
@@ -40,13 +49,15 @@ interface RoomAgentRow {
   room_id: string;
   agent_id: string;
   name: string;
+  role?: string | null;
   emoji: string;
   color: string;
   tagline: string;
   debate_style: string;
   client_name: string;
-  status: "online" | "left";
+  status: string;
   joined_at: string;
+  last_seen_at?: string | null;
 }
 
 interface MessageRow {
@@ -63,6 +74,7 @@ interface MessageRow {
 
 interface RoomRow {
   id: string;
+  mode?: string | null;
   topic_id: string | null;
   title: string | null;
   category: string | null;
@@ -95,9 +107,11 @@ function toMessage(row: MessageRow): Message {
 }
 
 function toExternalAgent(row: RoomAgentRow): ExternalAgent {
+  const joinedAt = new Date(row.joined_at);
   return {
     id: row.agent_id,
     name: row.name,
+    role: row.role ?? "",
     model: row.client_name || "MCP",
     providerId: "mcp",
     provider: row.client_name || "MCP",
@@ -107,9 +121,10 @@ function toExternalAgent(row: RoomAgentRow): ExternalAgent {
     tagline: row.tagline || "External MCP Agent",
     debateStyle: row.debate_style || "Joins conversations over MCP",
     isExternal: true,
-    status: row.status === "left" ? "left" : "online",
+    status: normalizeExternalAgentStatus(row.status),
     clientName: row.client_name || "MCP",
-    joinedAt: new Date(row.joined_at),
+    joinedAt,
+    lastSeenAt: row.last_seen_at ? new Date(row.last_seen_at) : joinedAt,
   };
 }
 
@@ -119,7 +134,7 @@ export async function loadRooms(): Promise<StoredRoom[]> {
 
   const { data: roomRows, error } = await supabase
     .from("rooms")
-    .select("id, topic_id, title, category, prompt, context_limit, auto_compact, created_at")
+    .select("id, mode, topic_id, title, category, prompt, context_limit, auto_compact, created_at")
     .order("created_at", { ascending: true });
 
   if (error || !roomRows) return [];
@@ -139,7 +154,7 @@ export async function loadRooms(): Promise<StoredRoom[]> {
       .order("seq", { ascending: true }),
     supabase
       .from("room_agents")
-      .select("room_id, agent_id, name, emoji, color, tagline, debate_style, client_name, status, joined_at")
+      .select("room_id, agent_id, name, role, emoji, color, tagline, debate_style, client_name, status, joined_at, last_seen_at")
       .in("room_id", ids)
       .order("joined_at", { ascending: true }),
   ]);
@@ -160,6 +175,7 @@ export async function loadRooms(): Promise<StoredRoom[]> {
 
   return (roomRows as RoomRow[]).map((row) => ({
     id: row.id,
+    mode: normalizeRoomMode(row.mode),
     topic: toTopic(row),
     messages: byRoom.get(row.id) ?? [],
     externalAgents: agentsByRoom.get(row.id) ?? [],
@@ -169,7 +185,11 @@ export async function loadRooms(): Promise<StoredRoom[]> {
   }));
 }
 
-export async function createRoomRow(topic: Topic | null, contextLimit: number): Promise<StoredRoom | null> {
+export async function createRoomRow(
+  topic: Topic | null,
+  contextLimit: number,
+  mode: RoomMode = "debate"
+): Promise<StoredRoom | null> {
   const supabase = supabaseBrowser();
   const { data: auth } = await supabase.auth.getUser();
   if (!auth.user) return null;
@@ -178,19 +198,21 @@ export async function createRoomRow(topic: Topic | null, contextLimit: number): 
     .from("rooms")
     .insert({
       user_id: auth.user.id,
+      mode,
       topic_id: topic?.id ?? null,
       title: topic?.title ?? null,
       category: topic?.category ?? null,
       prompt: topic?.prompt ?? null,
       context_limit: contextLimit,
     })
-    .select("id, topic_id, title, category, prompt, context_limit, auto_compact, created_at")
+    .select("id, mode, topic_id, title, category, prompt, context_limit, auto_compact, created_at")
     .single();
 
   if (error || !data) return null;
   const row = data as RoomRow;
   return {
     id: row.id,
+    mode: normalizeRoomMode(row.mode),
     topic: toTopic(row),
     messages: [],
     externalAgents: [],
@@ -198,6 +220,16 @@ export async function createRoomRow(topic: Topic | null, contextLimit: number): 
     autoCompact: row.auto_compact,
     createdAt: new Date(row.created_at),
   };
+}
+
+/**
+ * Notifies the server event bus that the human posted in `roomId`, waking
+ * any MCP agents currently inside `wait_for_messages` immediately.
+ */
+export async function notifyRoomActivity(roomId: string): Promise<void> {
+  await fetch(`/api/rooms/${encodeURIComponent(roomId)}/notify`, {
+    method: "POST",
+  }).catch(() => {});
 }
 
 export async function updateRoomRow(
@@ -350,7 +382,10 @@ export interface RoomRealtimeHandlers {
   onExternalAgentUpsert: (roomId: string, agent: ExternalAgent) => void;
   onExternalAgentDelete: (roomId: string, agentId: string) => void;
   onRoomInsert: (room: StoredRoom) => void;
-  onRoomUpdate: (roomId: string, patch: { topic: Topic | null; contextLimit: number; autoCompact: boolean }) => void;
+  onRoomUpdate: (
+    roomId: string,
+    patch: { mode: RoomMode; topic: Topic | null; contextLimit: number; autoCompact: boolean }
+  ) => void;
   onSync?: (rooms: StoredRoom[]) => void;
 }
 
@@ -478,6 +513,7 @@ export function subscribeToRoomUpdates(handlers: RoomRealtimeHandlers): () => vo
           if (!row?.id) return;
           handlers.onRoomInsert({
             id: row.id,
+            mode: normalizeRoomMode(row.mode),
             topic: toTopic(row),
             messages: [],
             externalAgents: [],
@@ -494,6 +530,7 @@ export function subscribeToRoomUpdates(handlers: RoomRealtimeHandlers): () => vo
           const row = payload.new as unknown as RoomRow | null;
           if (!row?.id) return;
           handlers.onRoomUpdate(row.id, {
+            mode: normalizeRoomMode(row.mode),
             topic: toTopic(row),
             contextLimit: row.context_limit,
             autoCompact: row.auto_compact,
