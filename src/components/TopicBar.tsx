@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Compass,
   Layers,
@@ -24,8 +24,10 @@ export interface PanelVisibility {
 }
 
 interface TopicBarProps {
+  roomId: string | null;
   roomMode: RoomMode;
   externalAgents: ExternalAgent[];
+  presenceNow?: number;
   currentTopic: Topic | null;
   isRunning: boolean;
   replyMode: ReplyMode;
@@ -43,8 +45,10 @@ interface TopicBarProps {
 }
 
 export default function TopicBar({
+  roomId,
   roomMode,
   externalAgents,
+  presenceNow,
   currentTopic,
   isRunning,
   replyMode,
@@ -65,6 +69,11 @@ export default function TopicBar({
   const [selectedCategory, setSelectedCategory] = useState("All");
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
+
+  useEffect(() => {
+    setEditingTitle(false);
+    setTitleDraft("");
+  }, [roomId]);
 
   const isCollab = roomMode === "collab";
   const connectedDepartments = externalAgents.filter((a) => isExternalAgentConnected(a.status));
@@ -197,7 +206,7 @@ export default function TopicBar({
             {isCollab && connectedDepartments.length > 0 && (
               <div className="hidden md:flex items-center gap-1.5 min-w-0 overflow-hidden">
                 {connectedDepartments.slice(0, 3).map((agent) => {
-                  const status = resolveExternalAgentStatus(agent.status, agent.lastSeenAt);
+                  const status = resolveExternalAgentStatus(agent.status, agent.lastSeenAt, presenceNow);
                   const label = agent.role || agent.name;
                   return (
                     <span

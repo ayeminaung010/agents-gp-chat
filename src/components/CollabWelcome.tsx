@@ -155,6 +155,7 @@ interface CollabWelcomeProps {
   roomId: string;
   roomTitle: string | null;
   externalAgents: ExternalAgent[];
+  presenceNow?: number;
   onUpdateTitle: (title: string) => void;
   onOpenSettings: () => void;
 }
@@ -163,6 +164,7 @@ export default function CollabWelcome({
   roomId,
   roomTitle,
   externalAgents,
+  presenceNow,
   onUpdateTitle,
   onOpenSettings,
 }: CollabWelcomeProps) {
@@ -235,7 +237,7 @@ export default function CollabWelcome({
           </div>
           <div className="flex flex-wrap gap-2">
             {connected.map((agent) => {
-              const displayStatus = resolveExternalAgentStatus(agent.status, agent.lastSeenAt);
+              const displayStatus = resolveExternalAgentStatus(agent.status, agent.lastSeenAt, presenceNow);
               return (
                 <div
                   key={agent.id}
@@ -266,7 +268,7 @@ export default function CollabWelcome({
         </div>
       )}
 
-      <ConnectMuseCard roomId={roomId} roomTitle={roomTitle} onOpenSettings={onOpenSettings} />
+      <ConnectMuseCard key={roomId} roomId={roomId} roomTitle={roomTitle} onOpenSettings={onOpenSettings} />
 
       <p className="text-center text-xs" style={{ color: "var(--muted-foreground)" }}>
         Type an instruction below to kick things off, or let your Muse agents start talking once joined.

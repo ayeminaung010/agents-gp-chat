@@ -1,4 +1,4 @@
-import type { ExternalAgentStatus, RoomMode } from "../collab.ts";
+import { resolveExternalAgentStatus, type ExternalAgentStatus, type RoomMode } from "../collab.ts";
 
 export const DEFAULT_WAIT_TIMEOUT_SECONDS = 45;
 export const MAX_WAIT_TIMEOUT_SECONDS = 55;
@@ -31,6 +31,14 @@ export function resolveWaitParams(input: {
   return { agentId, ignoreAgentId, timeoutSeconds };
 }
 
+export function resolveJoinedRole(
+  incomingRole: string | undefined,
+  existingRole: string | null | undefined
+): string {
+  if (incomingRole !== undefined) return incomingRole.trim();
+  return (existingRole ?? "").trim();
+}
+
 export function formatJoinAnnouncement(
   agent: { emoji: string; name: string; role?: string; client_name: string },
   mode: RoomMode
@@ -43,18 +51,21 @@ export function formatJoinAnnouncement(
   return `${agent.emoji} ${agent.name}${rolePart} joined the conversation via ${agent.client_name}.`;
 }
 
+export interface ExternalAgentSummaryRow {
+  agent_id: string;
+  name: string;
+  emoji: string;
+  role: string;
+  tagline: string;
+  client_name: string;
+  status: ExternalAgentStatus;
+  last_seen_at: string;
+}
+
 export function formatCollabParticipants(
-  externalRows: Array<{
-    agent_id: string;
-    name: string;
-    emoji: string;
-    role: string;
-    tagline: string;
-    client_name: string;
-    status: ExternalAgentStatus;
-    last_seen_at: string;
-  }>,
-  counts: Record<string, number>
+  externalRows: ExternalAgentSummaryRow[],
+  counts: Record<string, number>,
+  now: number = Date.now()
 ): Array<Record<string, unknown>> {
   return externalRows.map((row) => ({
     agent_id: row.agent_id,
@@ -64,9 +75,28 @@ export function formatCollabParticipants(
     tagline: row.tagline,
     client_name: row.client_name,
     is_external: true,
-    status: row.status,
+    status: resolveExternalAgentStatus(row.status, new Date(row.last_seen_at), now),
     last_seen_at: row.last_seen_at,
     message_count: counts[row.agent_id] ?? 0,
+  }));
+}
+
+export function formatParticipantsStatus(
+  externalRows: Array<Pick<ExternalAgentSummaryRow, "agent_id" | "name" | "role" | "status" | "last_seen_at">>,
+  now: number = Date.now()
+): Array<{
+  agent_id: string;
+  name: string;
+  role: string;
+  status: ExternalAgentStatus;
+  last_seen_at: string;
+}> {
+  return externalRows.map((row) => ({
+    agent_id: row.agent_id,
+    name: row.name,
+    role: row.role,
+    status: resolveExternalAgentStatus(row.status, new Date(row.last_seen_at), now),
+    last_seen_at: row.last_seen_at,
   }));
 }
 

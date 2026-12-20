@@ -1,15 +1,23 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { AGENTS, type Agent } from "@/data/agents";
-import { REACTION_EMOJIS, REACTIONS, normaliseReactionEmoji, normaliseReactions } from "@/data/reactions";
+import { REACTION_EMOJIS, REACTIONS, normaliseReactions } from "@/data/reactions";
 import { computeScores, countMessages, parseTurn, SYSTEM_ID, USER_ID } from "@/lib/debate";
-import { normalizeExternalAgentStatus, normalizeRoomMode, type ExternalAgentStatus, type RoomMode } from "@/lib/collab";
+import {
+  normalizeExternalAgentStatus,
+  normalizeRoomMode,
+  resolveExternalAgentStatus,
+  type ExternalAgentStatus,
+  type RoomMode,
+} from "@/lib/collab";
 import {
   MAX_WAIT_TIMEOUT_SECONDS,
   WAIT_FALLBACK_POLL_MS,
   buildJoinCollabPromptText,
   formatCollabParticipants,
   formatJoinAnnouncement,
+  formatParticipantsStatus,
+  resolveJoinedRole,
   resolveWaitParams,
   validateCreateRoomInput,
 } from "@/lib/mcp/collab-helpers";
@@ -124,6 +132,11 @@ function toMessage(row: MessageRow): Message {
     isPinned: row.is_pinned,
     replyTo: row.reply_to_agent ?? undefined,
   };
+}
+
+function matchReactionEmoji(value: string): string | null {
+  const cleaned = value.trim().replace(/\uFE0F/g, "");
+  return REACTION_EMOJIS.find((e) => e.replace(/\uFE0F/g, "") === cleaned) ?? null;
 }
 
 function resolveSpeakerName(agentId: string, roster: Agent[]): string {
@@ -326,7 +339,10 @@ export function createAgentChatMcpServer(userId: string): McpServer {
             name: a.name,
             role: a.role ?? "",
             emoji: a.emoji,
-            status: normalizeExternalAgentStatus(a.status),
+            status: resolveExternalAgentStatus(
+              normalizeExternalAgentStatus(a.status),
+              new Date(a.last_seen_at)
+            ),
             client_name: a.client_name,
           })),
           created_at: r.created_at,
@@ -399,16 +415,16 @@ export function createAgentChatMcpServer(userId: string): McpServer {
 
       const normalizedId = normaliseExternalAgentId(agent_id, name);
       const displayName = name.trim();
-      const roleLabel = role?.trim() ?? "";
       const now = new Date().toISOString();
 
       const { data: existing } = await admin
         .from("room_agents")
-        .select("status")
+        .select("status, role")
         .eq("room_id", room_id)
         .eq("agent_id", normalizedId)
         .maybeSingle();
 
+      const roleLabel = resolveJoinedRole(role, existing?.role as string | null | undefined);
       const wasConnected = existing?.status === "online" || existing?.status === "listening";
 
       const { data: agentRow, error: upsertErr } = await admin
@@ -486,7 +502,7 @@ export function createAgentChatMcpServer(userId: string): McpServer {
             emoji: a.emoji,
             provider: a.provider,
             is_external: Boolean(ext),
-            status: ext ? ext.status : "built-in",
+            status: ext ? resolveExternalAgentStatus(ext.status, new Date(ext.last_seen_at)) : "built-in",
             ...(ext ? { role: ext.role, client_name: ext.client_name, last_seen_at: ext.last_seen_at } : {}),
           };
         }),
@@ -652,13 +668,7 @@ export function createAgentChatMcpServer(userId: string): McpServer {
               timed_out: false,
               latest_seq: latestSeq,
               messages: formatMessages(rows, roster),
-              participants_status: externalRows.map((a) => ({
-                agent_id: a.agent_id,
-                name: a.name,
-                role: a.role,
-                status: a.status,
-                last_seen_at: a.last_seen_at,
-              })),
+              participants_status: formatParticipantsStatus(externalRows),
             });
           }
 
@@ -680,13 +690,7 @@ export function createAgentChatMcpServer(userId: string): McpServer {
           timed_out: true,
           latest_seq: since_seq,
           messages: [],
-          participants_status: externalRows.map((a) => ({
-            agent_id: a.agent_id,
-            name: a.name,
-            role: a.role,
-            status: a.status,
-            last_seen_at: a.last_seen_at,
-          })),
+          participants_status: formatParticipantsStatus(externalRows),
         });
       } finally {
         if (params.agentId) {
@@ -767,17 +771,18 @@ export function createAgentChatMcpServer(userId: string): McpServer {
       // Immediately wake any in-process MCP agents waiting on this room.
       notifyRoomMessage(room_id, inserted.seq);
 
-      // Keep agent presence fresh.
-      void admin
+      // Keep agent presence fresh without racing 'listening' or resurrecting 'left'.
+      await admin
         .from("room_agents")
-        .update({ status: "online", last_seen_at: new Date().toISOString() })
+        .update({ last_seen_at: new Date().toISOString() })
         .eq("room_id", room_id)
-        .eq("agent_id", agent_id);
+        .eq("agent_id", agent_id)
+        .neq("status", "left");
 
       // Apply reaction if parsed from text or supplied explicitly.
       let reactionApplied: { emoji: string; message_id: string; target_agent_id: string } | null = null;
       let targetReaction = parsed.reaction;
-      const explicitEmoji = reaction ? normaliseReactionEmoji(reaction.emoji) : null;
+      const explicitEmoji = reaction ? matchReactionEmoji(reaction.emoji) : null;
       if (!targetReaction && reaction && explicitEmoji) {
         const needle = reaction.target_agent.trim().replace(/^@+/, "").toLowerCase();
         if (needle === "human" || needle === "user" || needle === USER_ID) {
@@ -931,7 +936,7 @@ export function createAgentChatMcpServer(userId: string): McpServer {
             provider: a.provider,
             tagline: a.tagline,
             is_external: Boolean(ext),
-            status: ext ? ext.status : "built-in",
+            status: ext ? resolveExternalAgentStatus(ext.status, new Date(ext.last_seen_at)) : "built-in",
             ...(ext ? { role: ext.role, last_seen_at: ext.last_seen_at } : {}),
             message_count: counts[a.id] ?? 0,
             score: scores[a.id] ?? 0,

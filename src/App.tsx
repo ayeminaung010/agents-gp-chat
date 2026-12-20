@@ -260,6 +260,16 @@ export default function App() {
   const agents = useMemo(() => resolveDisplayAgents(providers, bindings), [providers, bindings]);
   const activeExternalAgents = activeRoom?.externalAgents ?? [];
   const isCollabRoom = activeRoom?.mode === "collab";
+  const hasListeningAgent = activeExternalAgents.some((a) => a.status === "listening");
+  const [presenceNow, setPresenceNow] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    if (!hasListeningAgent) return;
+    setPresenceNow(Date.now());
+    const timer = setInterval(() => setPresenceNow(Date.now()), 15_000);
+    return () => clearInterval(timer);
+  }, [hasListeningAgent]);
+
   const roomAgents = useMemo<Agent[]>(
     () => (isCollabRoom ? activeExternalAgents : [...agents, ...activeExternalAgents]),
     [isCollabRoom, agents, activeExternalAgents]
@@ -1180,6 +1190,7 @@ export default function App() {
       roomMode={activeRoom?.mode ?? "debate"}
       roomId={activeRoom?.id ?? null}
       roomTitle={activeRoom?.topic?.title ?? null}
+      presenceNow={presenceNow}
       agents={agents}
       externalAgents={activeExternalAgents}
       typingAgents={typingAgents}
@@ -1236,8 +1247,10 @@ export default function App() {
       {/* Main chat canvas */}
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden" style={{ background: "var(--background)" }}>
         <TopicBar
+          roomId={activeRoom?.id ?? null}
           roomMode={activeRoom?.mode ?? "debate"}
           externalAgents={activeExternalAgents}
+          presenceNow={presenceNow}
           currentTopic={activeRoom?.topic ?? null}
           isRunning={activeRoom?.isRunning ?? false}
           replyMode={replyMode}
@@ -1275,9 +1288,11 @@ export default function App() {
             <div className="mx-auto w-full max-w-3xl px-3 py-5 sm:px-6">
               {messages.length === 0 && activeRoom.mode === "collab" && (
                 <CollabWelcome
+                  key={activeRoom.id}
                   roomId={activeRoom.id}
                   roomTitle={activeRoom.topic?.title ?? null}
                   externalAgents={activeExternalAgents}
+                  presenceNow={presenceNow}
                   onUpdateTitle={handleUpdateRoomTitle}
                   onOpenSettings={() => setShowSettings(true)}
                 />

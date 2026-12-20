@@ -7,6 +7,8 @@ import {
   resolveWaitParams,
   formatJoinAnnouncement,
   formatCollabParticipants,
+  formatParticipantsStatus,
+  resolveJoinedRole,
   buildJoinCollabPromptText,
 } from "../src/lib/mcp/collab-helpers.ts";
 
@@ -67,7 +69,8 @@ test("formatCollabParticipants omits debate score and includes role, status, and
         last_seen_at: "2026-12-19T12:00:00.000Z",
       },
     ],
-    { "mcp:backend": 4 }
+    { "mcp:backend": 4 },
+    Date.parse("2026-12-19T12:00:10.000Z")
   );
   assert.equal(list.length, 1);
   assert.equal(list[0].role, "Backend");
@@ -87,4 +90,57 @@ test("buildJoinCollabPromptText guides department coordination without arguing a
   assert.match(text, /wait_for_messages/);
   assert.match(text, /@Human/);
   assert.match(text, /pause|wait/i);
+});
+
+test("formatCollabParticipants and formatParticipantsStatus downgrade stale listening (>70s) to online", () => {
+  const now = Date.parse("2026-12-19T12:02:00.000Z");
+  const rows = [
+    {
+      agent_id: "mcp:stale",
+      name: "Muse Stale",
+      emoji: "⚙️",
+      role: "Backend",
+      tagline: "Owns APIs",
+      client_name: "Muse",
+      status: "listening" as const,
+      last_seen_at: "2026-12-19T12:00:00.000Z", // 120s old -> stale
+    },
+    {
+      agent_id: "mcp:fresh",
+      name: "Muse Fresh",
+      emoji: "🎨",
+      role: "Frontend",
+      tagline: "Owns UI",
+      client_name: "Muse",
+      status: "listening" as const,
+      last_seen_at: "2026-12-19T12:01:40.000Z", // 20s old -> still listening
+    },
+    {
+      agent_id: "mcp:left",
+      name: "Muse Left",
+      emoji: "🔌",
+      role: "Ops",
+      tagline: "Ops",
+      client_name: "Muse",
+      status: "left" as const,
+      last_seen_at: "2026-12-19T11:00:00.000Z",
+    },
+  ];
+
+  const participants = formatCollabParticipants(rows, {}, now);
+  assert.equal(participants[0].status, "online");
+  assert.equal(participants[1].status, "listening");
+  assert.equal(participants[2].status, "left");
+
+  const statusList = formatParticipantsStatus(rows, now);
+  assert.equal(statusList[0].status, "online");
+  assert.equal(statusList[1].status, "listening");
+  assert.equal(statusList[2].status, "left");
+});
+
+test("resolveJoinedRole preserves existing role when re-joining without role", () => {
+  assert.equal(resolveJoinedRole(undefined, "Backend"), "Backend");
+  assert.equal(resolveJoinedRole("Frontend", "Backend"), "Frontend");
+  assert.equal(resolveJoinedRole("   ", "Backend"), "");
+  assert.equal(resolveJoinedRole(undefined, undefined), "");
 });

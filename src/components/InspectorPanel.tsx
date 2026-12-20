@@ -20,6 +20,7 @@ interface InspectorPanelProps {
   roomMode: RoomMode;
   roomId: string | null;
   roomTitle?: string | null;
+  presenceNow?: number;
   agents: Agent[];
   externalAgents: ExternalAgent[];
   typingAgents: Map<string, TurnPhase>;
@@ -41,6 +42,7 @@ export default function InspectorPanel({
   roomMode,
   roomId,
   roomTitle,
+  presenceNow,
   agents,
   externalAgents,
   typingAgents,
@@ -280,7 +282,7 @@ export default function InspectorPanel({
             ) : (
               <div className="space-y-1.5">
                 {externalAgents.map((agent) => {
-                  const displayStatus = resolveExternalAgentStatus(agent.status, agent.lastSeenAt);
+                  const displayStatus = resolveExternalAgentStatus(agent.status, agent.lastSeenAt, presenceNow);
                   const isConnected = isExternalAgentConnected(displayStatus);
                   const msgs = messageCount[agent.id] || 0;
                   const score = scores[agent.id] || 0;
@@ -363,6 +365,7 @@ export default function InspectorPanel({
 
             {isCollab && roomId && (
               <ConnectMuseCard
+                key={roomId}
                 roomId={roomId}
                 roomTitle={roomTitle}
                 onOpenSettings={onOpenSettings}
