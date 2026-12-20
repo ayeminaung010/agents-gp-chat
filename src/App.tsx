@@ -4,10 +4,12 @@ import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { ArrowUp, Play, Plug, Shuffle } from "lucide-react";
 import { AGENTS, Agent } from "./data/agents";
 import { Topic, RANDOM_TOPICS, getRandomTopic } from "./data/topics";
+import { REACTIONS, type Reactions } from "./data/reactions";
 import TopicBar, { PanelVisibility, ReplyMode } from "./components/TopicBar";
 import InspectorPanel from "./components/InspectorPanel";
 import MessageBubble, { Message } from "./components/MessageBubble";
 import RoomsPanel from "./components/RoomsPanel";
+import CollabWelcome from "./components/CollabWelcome";
 import AuthModal from "./components/AuthModal";
 import SettingsModal from "./components/SettingsModal";
 import ContextBar, { planCompaction, DEFAULT_LIMIT } from "./components/ContextBar";
@@ -29,6 +31,7 @@ import {
   deleteMessageRow,
   insertMessage,
   loadRooms,
+  notifyRoomActivity,
   removeRoomAgent,
   setMessagePinned,
   setMessageReactions,
@@ -36,10 +39,12 @@ import {
   updateRoomRow,
   type ExternalAgent,
 } from "./store/rooms";
+import { isExternalAgentConnected, type RoomMode } from "./lib/collab";
 import {
   computeScores,
   countMessages,
   TurnError,
+  parseAddressee,
   parseTurn,
   resolveAgent,
   resolveDisplayAgents,
@@ -83,6 +88,7 @@ export type TurnPhase = "waiting" | "reasoning" | "retrying";
 
 export interface Room {
   id: string;
+  mode: RoomMode;
   topic: Topic | null;
   messages: Message[];
   externalAgents: ExternalAgent[];
@@ -107,8 +113,8 @@ function emptyScores() {
 }
 
 /** Creates the room in Supabase and returns the persisted shape. */
-async function createRoom(topic: Topic | null = null): Promise<Room | null> {
-  const stored = await createRoomRow(topic, DEFAULT_LIMIT);
+async function createRoom(topic: Topic | null = null, mode: RoomMode = "debate"): Promise<Room | null> {
+  const stored = await createRoomRow(topic, DEFAULT_LIMIT, mode);
   if (!stored) return null;
   return { ...stored, isRunning: false, unread: 0 };
 }
@@ -253,9 +259,10 @@ export default function App() {
   // displayed name can never drift from the model behind it.
   const agents = useMemo(() => resolveDisplayAgents(providers, bindings), [providers, bindings]);
   const activeExternalAgents = activeRoom?.externalAgents ?? [];
+  const isCollabRoom = activeRoom?.mode === "collab";
   const roomAgents = useMemo<Agent[]>(
-    () => [...agents, ...activeExternalAgents],
-    [agents, activeExternalAgents]
+    () => (isCollabRoom ? activeExternalAgents : [...agents, ...activeExternalAgents]),
+    [isCollabRoom, agents, activeExternalAgents]
   );
 
   useEffect(() => {
@@ -371,6 +378,7 @@ export default function App() {
             }
             return {
               ...existing,
+              mode: incoming.mode,
               topic: incoming.topic,
               externalAgents: incoming.externalAgents,
               contextLimit: incoming.contextLimit,
@@ -396,9 +404,10 @@ export default function App() {
     );
   }, [activeRoomId]);
 
-  // Auto-compact when context is over 85%
+  // Auto-compact when context is over 85% (debate rooms only — collab rooms
+  // preserve full seq history for external MCP agents).
   useEffect(() => {
-    if (!activeRoom || !activeRoom.autoCompact) return;
+    if (!activeRoom || !activeRoom.autoCompact || activeRoom.mode === "collab") return;
     const used = activeRoom.messages.reduce((s, m) => s + estimateTokens(m.text), 0);
     if (used / activeRoom.contextLimit > 0.85) {
       void handleCompactRoom(activeRoom.id);
@@ -723,12 +732,13 @@ export default function App() {
   );
 
   function startDebateInRoom(room: Room) {
+    if (room.mode === "collab") return;
     if (!room.topic || isRunning(room.id)) return;
     const topic = room.topic;
 
     const roster = agents.filter((a) => activeAgents.has(a.id));
     if (roster.length === 0) {
-      if (room.externalAgents.some((a) => a.status === "online")) return;
+      if (room.externalAgents.some((a) => isExternalAgentConnected(a.status))) return;
       void postSystemMessage(room.id, "No built-in agents are enabled. Add one in Participants or Settings › Models, or connect an MCP agent.");
       return;
     }
@@ -791,15 +801,48 @@ export default function App() {
   }
 
   async function createEmptyRoom() {
-    const room = await createRoom(null);
+    const room = await createRoom(null, "debate");
     if (!room) return;
     setRooms((prev) => (prev.some((r) => r.id === room.id) ? prev : [...prev, room]));
     setActiveRoomId(room.id);
   }
 
+  async function createCollabRoom() {
+    const initialTopic: Topic = {
+      id: `collab-${Date.now()}`,
+      title: "Agent Collab",
+      category: "Collab",
+      prompt: "",
+    };
+    const room = await createRoom(initialTopic, "collab");
+    if (!room) return;
+    setRooms((prev) => (prev.some((r) => r.id === room.id) ? prev : [...prev, room]));
+    setActiveRoomId(room.id);
+  }
+
+  async function handleUpdateRoomTitle(title: string) {
+    if (!activeRoom) return;
+    const trimmed = title.trim();
+    if (!trimmed) return;
+    const nextTopic: Topic = activeRoom.topic
+      ? { ...activeRoom.topic, title: trimmed }
+      : {
+          id: `${activeRoom.mode}-${Date.now()}`,
+          title: trimmed,
+          category: activeRoom.mode === "collab" ? "Collab" : "Custom",
+          prompt: "",
+        };
+    updateRoom(activeRoom.id, (r) => ({ ...r, topic: nextTopic }));
+    await updateRoomRow(activeRoom.id, { topic: nextTopic });
+  }
+
   async function handleStartTopic(topic: Topic) {
-    // An untouched room takes the topic; anything with history gets a new one.
-    if (activeRoom && (activeRoom.messages.length === 0 || activeRoom.topic === null)) {
+    // An untouched debate room takes the topic; collab rooms or rooms with history get a new debate room.
+    if (
+      activeRoom &&
+      activeRoom.mode === "debate" &&
+      (activeRoom.messages.length === 0 || activeRoom.topic === null)
+    ) {
       const updatedRoom: Room = { ...activeRoom, topic };
       setRooms((prev) => prev.map((r) => (r.id === activeRoom.id ? updatedRoom : r)));
       await updateRoomRow(activeRoom.id, { topic });
@@ -807,7 +850,7 @@ export default function App() {
       return;
     }
 
-    const room = await createRoom(topic);
+    const room = await createRoom(topic, "debate");
     if (!room) return;
     setRooms((prev) => (prev.some((r) => r.id === room.id) ? prev : [...prev, room]));
     setActiveRoomId(room.id);
@@ -825,23 +868,43 @@ export default function App() {
   }
 
   /**
-   * Adds `reactorId`'s reaction to a message, or removes it if already there.
+   * Updates `reactorId`'s reaction on a message.
    *
-   * Reactions carry who gave them, so one reactor counts once — which also
-   * stops a score being farmed by clicking the same emoji repeatedly.
+   * Human clicks use `mode = "toggle"` so clicking again removes the reaction.
+   * Agent reactions use `mode = "add"` so reacting again on a later turn is
+   * idempotent instead of accidentally deleting the reaction.
+   *
+   * Computes from the latest React state so concurrent parallel-mode agents
+   * reacting to the same message never overwrite each other.
    */
-  function applyReaction(roomId: string, msgId: string, emoji: string, reactorId: string) {
-    const current = roomsRef.current.find((r) => r.id === roomId)?.messages.find((m) => m.id === msgId);
+  function applyReaction(
+    roomId: string,
+    msgId: string,
+    emoji: string,
+    reactorId: string,
+    mode: "toggle" | "add" = "toggle"
+  ) {
+    const current = roomsRef.current
+      .find((r) => r.id === roomId)
+      ?.messages.find((m) => m.id === msgId);
     if (!current) return;
 
     const existing = current.reactions[emoji] ?? [];
+    if (mode === "add" && existing.includes(reactorId)) return;
     const next = existing.includes(reactorId)
       ? existing.filter((id) => id !== reactorId)
       : [...existing, reactorId];
 
-    const reactions = { ...current.reactions, [emoji]: next };
+    const reactions: Reactions = { ...current.reactions, [emoji]: next };
     if (next.length === 0) delete reactions[emoji];
 
+    // Update roomsRef synchronously so concurrent parallel-mode agents
+    // reacting in the same tick merge cleanly instead of overwriting each other.
+    roomsRef.current = roomsRef.current.map((r) =>
+      r.id === roomId
+        ? { ...r, messages: r.messages.map((m) => (m.id === msgId ? { ...m, reactions } : m)) }
+        : r
+    );
     setRooms((prev) =>
       prev.map((r) =>
         r.id === roomId
@@ -854,7 +917,7 @@ export default function App() {
 
   function handleReact(msgId: string, emoji: string) {
     if (!activeRoomId) return;
-    applyReaction(activeRoomId, msgId, emoji, USER_ID);
+    applyReaction(activeRoomId, msgId, emoji, USER_ID, "toggle");
   }
 
   /**
@@ -868,7 +931,7 @@ export default function App() {
       (m) => m.agentId === targetAgentId && !m.isStreaming && m.text.trim().length > 0
     );
     if (!target) return;
-    applyReaction(roomId, target.id, emoji, reactorId);
+    applyReaction(roomId, target.id, emoji, reactorId, "add");
   }
 
   function handlePin(msgId: string) {
@@ -902,7 +965,8 @@ export default function App() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `debate-${topicTitle.slice(0, 30).replace(/\s+/g, "-")}.txt`;
+    const prefix = activeRoom.mode === "collab" ? "collab" : "debate";
+    a.download = `${prefix}-${topicTitle.slice(0, 30).replace(/\s+/g, "-")}.txt`;
     a.click();
     URL.revokeObjectURL(url);
   }
@@ -921,7 +985,13 @@ export default function App() {
     const roomId = activeRoomId;
     setUserInput("");
 
-    const id = (await insertMessage(roomId, { agentId: USER_ID, text })) ?? newId();
+    const roomBefore = roomsRef.current.find((r) => r.id === roomId);
+    const addresseeRoster =
+      roomBefore?.mode === "collab" ? roomBefore.externalAgents : roomAgents;
+    const parsedAddress = parseAddressee(text, addresseeRoster);
+    const replyTo = parsedAddress.replyTo;
+
+    const id = (await insertMessage(roomId, { agentId: USER_ID, text, replyTo })) ?? newId();
     const msg: Message = {
       id,
       agentId: USER_ID,
@@ -929,6 +999,7 @@ export default function App() {
       timestamp: new Date(),
       reactions: {},
       isPinned: false,
+      replyTo,
     };
     setRooms((prev) =>
       prev.map((r) => {
@@ -938,14 +1009,24 @@ export default function App() {
       })
     );
 
-    // A live debate picks the message up on the next turn; an idle room with a
-    // topic starts one so the agents actually answer.
     const room = roomsRef.current.find((r) => r.id === roomId);
+    if (
+      room?.mode === "collab" ||
+      room?.externalAgents.some((a) => isExternalAgentConnected(a.status))
+    ) {
+      void notifyRoomActivity(roomId);
+    }
+
+    // Collab rooms are strictly external-agent + Human — never start the built-in debate loop.
+    if (room?.mode === "collab") return;
+
+    // A live debate picks the message up on the next turn; an idle debate room
+    // with a topic starts one so the agents actually answer.
     if (room?.topic && !isRunning(roomId)) {
       // Let the state update land so the first turn sees the message.
       setTimeout(() => {
         const fresh = roomsRef.current.find((r) => r.id === roomId);
-        if (fresh) startDebateInRoom(fresh);
+        if (fresh && fresh.mode === "debate") startDebateInRoom(fresh);
       }, 50);
     }
   }
@@ -1016,7 +1097,7 @@ export default function App() {
       rows[ext.id] = {
         model: ext.clientName,
         provider: "MCP",
-        ready: ext.status === "online",
+        ready: isExternalAgentConnected(ext.status),
       };
     }
     return rows;
@@ -1086,6 +1167,7 @@ export default function App() {
       onOpenSettings={() => setShowSettings(true)}
       onSelectRoom={handleSelectRoom}
       onCreateRoom={createEmptyRoom}
+      onCreateCollabRoom={createCollabRoom}
       onDeleteRoom={handleDeleteRoom}
       onStopRoom={stopRoom}
       onResumeRoom={(room) => startDebateInRoom(room)}
@@ -1095,6 +1177,9 @@ export default function App() {
 
   const inspectorPanel = (
     <InspectorPanel
+      roomMode={activeRoom?.mode ?? "debate"}
+      roomId={activeRoom?.id ?? null}
+      roomTitle={activeRoom?.topic?.title ?? null}
       agents={agents}
       externalAgents={activeExternalAgents}
       typingAgents={typingAgents}
@@ -1127,7 +1212,8 @@ export default function App() {
     );
   }
 
-  const mcpOnlineCount = activeExternalAgents.filter((a) => a.status === "online").length;
+  const mcpOnlineCount = activeExternalAgents.filter((a) => isExternalAgentConnected(a.status)).length;
+  const showComposer = Boolean(activeRoom && (activeRoom.mode === "collab" || activeRoom.topic));
 
   return (
     <div className="flex h-full w-full overflow-hidden" style={{ background: "var(--background)" }}>
@@ -1150,6 +1236,8 @@ export default function App() {
       {/* Main chat canvas */}
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden" style={{ background: "var(--background)" }}>
         <TopicBar
+          roomMode={activeRoom?.mode ?? "debate"}
+          externalAgents={activeExternalAgents}
           currentTopic={activeRoom?.topic ?? null}
           isRunning={activeRoom?.isRunning ?? false}
           replyMode={replyMode}
@@ -1157,6 +1245,7 @@ export default function App() {
           activeAgentCount={activeAgents.size}
           mcpOnlineCount={mcpOnlineCount}
           onStart={handleStartTopic}
+          onUpdateRoomTitle={handleUpdateRoomTitle}
           onResume={() => activeRoom && startDebateInRoom(activeRoom)}
           onStop={() => activeRoom && stopRoom(activeRoom.id)}
           onShare={() => setShowShare(true)}
@@ -1165,7 +1254,7 @@ export default function App() {
           hasMessages={messages.length > 0}
         />
 
-        {activeRoom && messages.length > 0 && (
+        {activeRoom && activeRoom.mode === "debate" && messages.length > 0 && (
           <ContextBar
             messages={messages}
             contextLimit={activeRoom.contextLimit}
@@ -1180,26 +1269,78 @@ export default function App() {
         )}
 
         <div className="flex-1 overflow-y-auto">
-          {(!activeRoom || !activeRoom.topic) ? (
+          {!activeRoom || (activeRoom.mode !== "collab" && !activeRoom.topic) ? (
             <ConversationStarter onStart={handleStartTopic} />
           ) : (
             <div className="mx-auto w-full max-w-3xl px-3 py-5 sm:px-6">
-              {messages.length === 0 && !activeRoom.isRunning && (
+              {messages.length === 0 && activeRoom.mode === "collab" && (
+                <CollabWelcome
+                  roomId={activeRoom.id}
+                  roomTitle={activeRoom.topic?.title ?? null}
+                  externalAgents={activeExternalAgents}
+                  onUpdateTitle={handleUpdateRoomTitle}
+                  onOpenSettings={() => setShowSettings(true)}
+                />
+              )}
+
+              {messages.length === 0 && activeRoom.mode === "debate" && !activeRoom.isRunning && activeRoom.topic && (
                 <EmptyRoom topic={activeRoom.topic} onStart={() => startDebateInRoom(activeRoom)} />
               )}
 
               <div className="space-y-1">
                 {messages.map((msg) => {
                   if (msg.agentId === USER_ID) {
+                    const reactionEntries = Object.entries(msg.reactions ?? {}).filter(
+                      ([, reactors]) => reactors.length > 0
+                    );
                     return (
                       <div key={msg.id} className="message-in px-3 py-2 sm:px-4">
-                        <div className="flex items-start gap-2.5 justify-end">
+                        <div className="flex flex-col items-end gap-1.5">
                           <div
                             className="rounded-2xl rounded-tr-sm px-4 py-2.5 max-w-[80%] break-words text-[15px] leading-[1.55] sm:max-w-lg"
                             style={{ background: "var(--primary)", color: "var(--primary-foreground)" }}
                           >
                             {msg.text}
                           </div>
+                          {reactionEntries.length > 0 && (
+                            <div className="flex flex-wrap justify-end gap-1.5">
+                              {reactionEntries.map(([emoji, reactors]) => {
+                                const names = reactors.map((id) =>
+                                  id === USER_ID
+                                    ? "You"
+                                    : roomAgents.find((a) => a.id === id)?.name ?? id
+                                );
+                                const mine = reactors.includes(USER_ID);
+                                const meaning = REACTIONS.find((r) => r.emoji === emoji)?.meaning ?? "";
+                                const label =
+                                  names.length <= 2
+                                    ? names.join(", ")
+                                    : `${names[0]}, ${names[1]} +${names.length - 2}`;
+                                return (
+                                  <button
+                                    key={emoji}
+                                    onClick={() => handleReact(msg.id, emoji)}
+                                    title={`${names.join(", ")}${meaning ? ` — ${meaning}` : ""}`}
+                                    className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs transition-colors cursor-pointer"
+                                    style={{
+                                      background: mine ? "rgba(37, 99, 235, 0.12)" : "var(--secondary)",
+                                      border: `1px solid ${mine ? "var(--accent)" : "var(--border)"}`,
+                                      color: "var(--foreground)",
+                                    }}
+                                  >
+                                    <span className="leading-none">{emoji}</span>
+                                    <span className="tabular-nums font-medium">{reactors.length}</span>
+                                    <span
+                                      className="max-w-[140px] truncate text-[11px]"
+                                      style={{ color: mine ? "var(--accent)" : "var(--muted-foreground)" }}
+                                    >
+                                      {label}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
                         </div>
                       </div>
                     );
@@ -1238,11 +1379,13 @@ export default function App() {
                       : undefined);
                   if (!agent) return null;
                   const { replyToAgent, replyToText } = getReplyToInfo(msg);
+                  const agentRole = "role" in agent ? (agent as ExternalAgent).role : undefined;
                   return (
                     <MessageBubble
                       key={msg.id}
                       message={msg}
                       agent={agent}
+                      role={agentRole || undefined}
                       replyToAgent={replyToAgent}
                       replyToText={replyToText}
                       onReact={handleReact}
@@ -1287,8 +1430,8 @@ export default function App() {
           )}
         </div>
 
-        {/* Composer (only when a room with a topic is active) */}
-        {activeRoom && activeRoom.topic && (
+        {/* Composer (always shown in collab rooms, and in debate rooms with a topic) */}
+        {showComposer && activeRoom && (
           <div
             className="border-t px-3 py-3 sm:px-6"
             style={{
@@ -1298,19 +1441,22 @@ export default function App() {
             }}
           >
             <form onSubmit={handleUserMessage} className="mx-auto flex w-full max-w-3xl items-center gap-2">
-              <div
-                className="flex flex-1 items-center rounded-xl px-3.5 py-2 transition-colors"
-                style={{ background: "var(--surface)", border: "1px solid var(--border)" }}
-              >
-                <input
-                  type="text"
-                  value={userInput}
-                  onChange={(e) => setUserInput(e.target.value)}
-                  placeholder="Join the conversation... (use @Name to reply directly)"
-                  className="flex-1 min-w-0 bg-transparent outline-none text-sm sm:text-[15px]"
-                  style={{ color: "var(--foreground)" }}
-                />
-              </div>
+              <input
+                type="text"
+                value={userInput}
+                onChange={(e) => setUserInput(e.target.value)}
+                placeholder={
+                  activeRoom.mode === "collab"
+                    ? "Direct the departments... (use @Name to address one agent)"
+                    : "Join the conversation... (use @Name to reply directly)"
+                }
+                className="h-10 flex-1 min-w-0 rounded-xl px-3.5 text-sm outline-none transition-colors sm:text-[15px]"
+                style={{
+                  background: "var(--surface)",
+                  border: "1px solid var(--border)",
+                  color: "var(--foreground)",
+                }}
+              />
               <button
                 type="submit"
                 disabled={!userInput.trim()}
@@ -1324,7 +1470,7 @@ export default function App() {
               >
                 <ArrowUp className="h-4 w-4" />
               </button>
-              {!activeRoom.isRunning && (
+              {activeRoom.mode === "debate" && !activeRoom.isRunning && (
                 <button
                   type="button"
                   onClick={() => startDebateInRoom(activeRoom)}
