@@ -32,12 +32,19 @@ export const REACTIONS: Reaction[] = [
 
 export const REACTION_EMOJIS: string[] = REACTIONS.map((r) => r.emoji);
 
+/** Strips Unicode variation selectors (e.g. U+FE0F) so 👍️ matches 👍. */
+export function normaliseReactionEmoji(value: string): string | null {
+  const cleaned = value.trim().replace(/\uFE0F/g, "");
+  return REACTION_EMOJIS.find((e) => e.replace(/\uFE0F/g, "") === cleaned) ?? null;
+}
+
 export function reactionWeight(emoji: string): number {
-  return REACTIONS.find((r) => r.emoji === emoji)?.weight ?? 0;
+  const canon = normaliseReactionEmoji(emoji);
+  return REACTIONS.find((r) => r.emoji === canon)?.weight ?? 0;
 }
 
 export function isReactionEmoji(value: string): boolean {
-  return REACTION_EMOJIS.includes(value);
+  return normaliseReactionEmoji(value) !== null;
 }
 
 /**

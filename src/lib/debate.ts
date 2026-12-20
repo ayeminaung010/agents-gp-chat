@@ -3,7 +3,7 @@ import { Topic } from "../data/topics";
 import { Message } from "../components/MessageBubble";
 import { Provider, estimateTokens } from "../store/providers";
 import { AgentBinding } from "../store/agent-config";
-import { REACTIONS, isReactionEmoji, reactionWeight } from "../data/reactions";
+import { REACTIONS, normaliseReactionEmoji, reactionWeight } from "../data/reactions";
 
 export const USER_ID = "__user__";
 export const SYSTEM_ID = "__system__";
@@ -110,20 +110,40 @@ export function buildSystemPrompt(agent: Agent, topic: Topic, roster: Agent[]): 
  * turns tagged with the speaker, which is the only shape every provider
  * (including Gemini, which rejects consecutive same-role turns) accepts.
  */
+function formatReactionsSummary(reactions: Message["reactions"], roster: Agent[]): string {
+  const parts: string[] = [];
+  for (const [emoji, reactors] of Object.entries(reactions ?? {})) {
+    if (!reactors || reactors.length === 0) continue;
+    const names = reactors.map((id) =>
+      id === USER_ID ? "Human" : roster.find((a) => a.id === id)?.name ?? id
+    );
+    parts.push(`${emoji} ${names.join(", ")}`);
+  }
+  return parts.length > 0 ? `[Reactions: ${parts.join(" · ")}]` : "";
+}
+
 export function buildTranscript(
   agent: Agent,
   messages: Message[],
   topic: Topic,
   roster: Agent[]
 ): ChatTurn[] {
-  const labelled = messages
-    .filter((m) => m.text.trim().length > 0 && m.agentId !== SYSTEM_ID)
-    .map<ChatTurn>((m) => {
-      if (m.agentId === agent.id) return { role: "assistant", content: m.text.trim() };
-      const speaker =
-        m.agentId === USER_ID ? "Human" : roster.find((a) => a.id === m.agentId)?.name ?? "Participant";
-      return { role: "user", content: `${speaker}: ${m.text.trim()}` };
-    });
+  const labelled: ChatTurn[] = [];
+  for (const m of messages) {
+    if (m.text.trim().length === 0 || m.agentId === SYSTEM_ID) continue;
+    const reactionNote = formatReactionsSummary(m.reactions, roster);
+    if (m.agentId === agent.id) {
+      labelled.push({ role: "assistant", content: m.text.trim() });
+      if (reactionNote) {
+        labelled.push({ role: "user", content: `(On your last message: ${reactionNote})` });
+      }
+      continue;
+    }
+    const speaker =
+      m.agentId === USER_ID ? "Human" : roster.find((a) => a.id === m.agentId)?.name ?? "Participant";
+    const text = reactionNote ? `${speaker}: ${m.text.trim()}\n${reactionNote}` : `${speaker}: ${m.text.trim()}`;
+    labelled.push({ role: "user", content: text });
+  }
 
   // Drop the oldest turns until the transcript fits the budget.
   let used = labelled.reduce((sum, t) => sum + estimateTokens(t.content), 0);
@@ -160,39 +180,59 @@ export function buildTranscript(
  */
 /** A participant named the way a model spelled it, or undefined. */
 function matchAgent(spoken: string, roster: Agent[]): Agent | undefined {
-  const needle = spoken.trim().toLowerCase();
+  const needle = spoken.trim().replace(/^@+/, "").toLowerCase();
   if (!needle) return undefined;
-  return roster.find(
-    (a) => a.name.toLowerCase() === needle || a.name.toLowerCase().startsWith(needle)
+  return (
+    roster.find((a) => a.id.toLowerCase() === needle || a.name.toLowerCase() === needle) ??
+    roster.find((a) => a.name.toLowerCase().startsWith(needle))
   );
+}
+
+function matchTargetId(spoken: string, roster: Agent[]): string | undefined {
+  const needle = spoken.trim().replace(/^@+/, "").toLowerCase();
+  if (!needle) return undefined;
+  if (needle === "human" || needle === "user" || needle === USER_ID) return USER_ID;
+  return matchAgent(needle, roster)?.id;
 }
 
 /**
  * Splits a leading "[emoji @Name]" reaction tag off a turn.
  *
- * The tag rides along on a turn the agent was taking anyway, so a reaction
- * costs no extra call — which matters because most of the roster runs on free
- * tiers that rate-limit hard.
- *
- * An unparseable or self-directed tag is dropped from the body rather than
- * left in it: a model that gets the syntax slightly wrong should not have its
- * scaffolding published as if it were an argument.
+ * Tolerates minor model formatting drift (`[emoji Name]`, `[@Name emoji]`,
+ * Unicode variation selectors, and Unicode names) while still stripping
+ * malformed or self-directed tags so scaffolding never leaks into the chat.
  */
 export function parseReaction(
   text: string,
   roster: Agent[],
   selfId: string
 ): { reaction?: { emoji: string; targetId: string }; body: string } {
-  const match = /^\s*\[\s*(\S+?)\s*@([\w .-]{1,32}?)\s*\]\s*/u.exec(text);
-  if (!match) return { body: text };
+  const bracket = /^\s*\[\s*([^\]]{2,64}?)\s*\]\s*/u.exec(text);
+  if (!bracket) return { body: text };
 
-  const body = text.slice(match[0].length);
-  const [, emoji, spoken] = match;
-  if (!isReactionEmoji(emoji)) return { body };
+  const inner = bracket[1].trim();
+  const body = text.slice(bracket[0].length);
 
-  const target = matchAgent(spoken, roster);
-  if (!target || target.id === selfId) return { body };
-  return { reaction: { emoji, targetId: target.id }, body };
+  // Match either "[emoji @Name]" / "[emoji Name]" or "[@Name emoji]"
+  const firstFirst = /^(\S+)\s+@?(.+)$/u.exec(inner);
+  const emojiFirst = firstFirst ? normaliseReactionEmoji(firstFirst[1]) : null;
+  if (firstFirst && emojiFirst) {
+    const targetId = matchTargetId(firstFirst[2], roster);
+    if (!targetId || targetId === selfId) return { body };
+    return { reaction: { emoji: emojiFirst, targetId }, body };
+  }
+
+  const lastEmoji = /^@?(.+?)\s+(\S+)$/u.exec(inner);
+  const emojiLast = lastEmoji ? normaliseReactionEmoji(lastEmoji[2]) : null;
+  if (lastEmoji && emojiLast) {
+    const targetId = matchTargetId(lastEmoji[1], roster);
+    if (!targetId || targetId === selfId) return { body };
+    return { reaction: { emoji: emojiLast, targetId }, body };
+  }
+
+  // Only strip unrecognised brackets if they look like a reaction attempt (@ inside)
+  if (inner.includes("@")) return { body };
+  return { body: text };
 }
 
 export function parseAddressee(text: string, roster: Agent[]): { replyTo?: string; body: string } {
@@ -232,8 +272,14 @@ export function parseTurn(
   roster: Agent[],
   selfId: string
 ): { reaction?: { emoji: string; targetId: string }; replyTo?: string; body: string } {
-  const { reaction, body } = parseReaction(text, roster, selfId);
-  return { reaction, ...parseAddressee(body, roster) };
+  const first = parseReaction(text, roster, selfId);
+  const addressed = parseAddressee(first.body, roster);
+  if (first.reaction) {
+    return { reaction: first.reaction, ...addressed };
+  }
+  // Handle models that put "@Name [emoji @Name]" in reverse order.
+  const second = parseReaction(addressed.body, roster, selfId);
+  return { reaction: second.reaction, replyTo: addressed.replyTo, body: second.body };
 }
 
 /* ── Derived stats ── */
