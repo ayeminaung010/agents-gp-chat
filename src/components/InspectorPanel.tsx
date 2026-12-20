@@ -10,11 +10,16 @@ import {
   X,
 } from "lucide-react";
 import { Agent } from "../data/agents";
+import { isExternalAgentConnected, resolveExternalAgentStatus, type RoomMode } from "../lib/collab";
 import type { ExternalAgent } from "../store/rooms";
 import type { TurnPhase } from "../App";
+import { ConnectMuseCard } from "./CollabWelcome";
 import { Message } from "./MessageBubble";
 
 interface InspectorPanelProps {
+  roomMode: RoomMode;
+  roomId: string | null;
+  roomTitle?: string | null;
   agents: Agent[];
   externalAgents: ExternalAgent[];
   typingAgents: Map<string, TurnPhase>;
@@ -33,6 +38,9 @@ interface InspectorPanelProps {
 }
 
 export default function InspectorPanel({
+  roomMode,
+  roomId,
+  roomTitle,
   agents,
   externalAgents,
   typingAgents,
@@ -51,10 +59,12 @@ export default function InspectorPanel({
 }: InspectorPanelProps) {
   const [tab, setTab] = useState<"participants" | "details">("participants");
 
+  const isCollab = roomMode === "collab";
   const totalMessages = messages.length;
   const wordCount = messages.reduce((sum, m) => sum + m.text.trim().split(/\s+/).filter(Boolean).length, 0);
   const avgWords = totalMessages > 0 ? Math.round(wordCount / totalMessages) : 0;
-  const allAgents: Agent[] = [...agents, ...externalAgents];
+  const allAgents: Agent[] = isCollab ? externalAgents : [...agents, ...externalAgents];
+  const connectedExternalCount = externalAgents.filter((a) => isExternalAgentConnected(a.status)).length;
 
   return (
     <aside
@@ -72,7 +82,7 @@ export default function InspectorPanel({
         >
           {(
             [
-              ["participants", "Participants"],
+              ["participants", isCollab ? "Departments" : "Participants"],
               ["details", "Details"],
             ] as const
           ).map(([id, label]) => (
@@ -104,135 +114,137 @@ export default function InspectorPanel({
 
       {tab === "participants" ? (
         <div className="flex-1 overflow-y-auto p-3 space-y-5">
-          {/* Built-in agents */}
-          <section>
-            <div className="mb-2 flex items-center justify-between px-1">
-              <span className="text-xs font-medium" style={{ color: "var(--muted-foreground)" }}>
-                AI Models ({activeAgents.size}/{agents.length})
-              </span>
-              <button
-                onClick={onOpenSettings}
-                className="inline-flex items-center gap-1 text-xs font-medium cursor-pointer"
-                style={{ background: "transparent", border: "none", color: "var(--accent)" }}
-              >
-                <Settings className="h-3 w-3" />
-                Configure
-              </button>
-            </div>
+          {/* Built-in agents (debate rooms only) */}
+          {!isCollab && (
+            <section>
+              <div className="mb-2 flex items-center justify-between px-1">
+                <span className="text-xs font-medium" style={{ color: "var(--muted-foreground)" }}>
+                  AI Models ({activeAgents.size}/{agents.length})
+                </span>
+                <button
+                  onClick={onOpenSettings}
+                  className="inline-flex items-center gap-1 text-xs font-medium cursor-pointer"
+                  style={{ background: "transparent", border: "none", color: "var(--accent)" }}
+                >
+                  <Settings className="h-3 w-3" />
+                  Configure
+                </button>
+              </div>
 
-            <div className="space-y-1.5">
-              {agents.map((agent) => {
-                const isActive = activeAgents.has(agent.id);
-                const phase = typingAgents.get(agent.id);
-                const msgs = messageCount[agent.id] || 0;
-                const score = scores[agent.id] || 0;
-                const info = agentModels[agent.id];
+              <div className="space-y-1.5">
+                {agents.map((agent) => {
+                  const isActive = activeAgents.has(agent.id);
+                  const phase = typingAgents.get(agent.id);
+                  const msgs = messageCount[agent.id] || 0;
+                  const score = scores[agent.id] || 0;
+                  const info = agentModels[agent.id];
 
-                return (
-                  <div
-                    key={agent.id}
-                    className="w-full rounded-lg p-2.5 text-left transition-colors"
-                    style={{
-                      background: isActive ? "var(--card)" : "transparent",
-                      border: `1px solid ${isActive ? "var(--border)" : "transparent"}`,
-                      opacity: isActive ? 1 : 0.6,
-                    }}
-                  >
-                    <div className="flex items-center gap-2.5">
-                      <div
-                        className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full text-xs font-semibold"
-                        style={{
-                          background: `${agent.color}18`,
-                          color: agent.color,
-                        }}
-                      >
-                        {agent.name.slice(0, 2).toUpperCase()}
-                      </div>
-
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <span
-                            className="text-sm font-medium truncate"
-                            style={{ color: "var(--foreground)" }}
-                          >
-                            {agent.name}
-                          </span>
-                          <div className="flex items-center gap-1.5 flex-shrink-0">
-                            {isActive && info && !info.ready && (
-                              <span
-                                className="rounded px-1.5 py-0.5 text-[10px] font-medium"
-                                style={{
-                                  background: "rgba(217, 119, 6, 0.12)",
-                                  color: "#d97706",
-                                }}
-                              >
-                                No key
-                              </span>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => onToggleAgent(agent.id)}
-                              title={isActive ? `Remove ${agent.name} from chat` : `Add ${agent.name} to chat`}
-                              className="rounded-md px-1.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer"
-                              style={{
-                                background: isActive ? "transparent" : "var(--secondary)",
-                                color: isActive ? "var(--muted-foreground)" : "var(--foreground)",
-                                border: "1px solid var(--border)",
-                              }}
-                            >
-                              {isActive ? "Remove" : "+ Add"}
-                            </button>
-                          </div>
+                  return (
+                    <div
+                      key={agent.id}
+                      className="w-full rounded-lg p-2.5 text-left transition-colors"
+                      style={{
+                        background: isActive ? "var(--card)" : "transparent",
+                        border: `1px solid ${isActive ? "var(--border)" : "transparent"}`,
+                        opacity: isActive ? 1 : 0.6,
+                      }}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <div
+                          className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full text-xs font-semibold"
+                          style={{
+                            background: `${agent.color}18`,
+                            color: agent.color,
+                          }}
+                        >
+                          {agent.name.slice(0, 2).toUpperCase()}
                         </div>
 
-                        {phase ? (
-                          <div className="mt-0.5 flex items-center gap-1.5">
-                            <span className="inline-flex gap-0.5">
-                              {[0, 1, 2].map((i) => (
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span
+                              className="text-sm font-medium truncate"
+                              style={{ color: "var(--foreground)" }}
+                            >
+                              {agent.name}
+                            </span>
+                            <div className="flex items-center gap-1.5 flex-shrink-0">
+                              {isActive && info && !info.ready && (
                                 <span
-                                  key={i}
-                                  className="typing-dot h-1 w-1 rounded-full"
-                                  style={{ background: agent.color }}
-                                />
-                              ))}
-                            </span>
-                            <span className="text-xs" style={{ color: agent.color }}>
-                              {phase === "reasoning"
-                                ? "Reasoning..."
-                                : phase === "retrying"
-                                  ? "Retrying..."
-                                  : "Thinking..."}
-                            </span>
-                          </div>
-                        ) : (
-                          <div
-                            className="mt-0.5 flex items-center justify-between gap-2 text-xs"
-                            style={{ color: "var(--muted-foreground)" }}
-                          >
-                            <span className="truncate">{isActive ? agent.provider : "Removed from chat"}</span>
-                            {(msgs > 0 || score !== 0) && (
-                              <span
-                                className="flex-shrink-0 tabular-nums"
-                                style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}
+                                  className="rounded px-1.5 py-0.5 text-[10px] font-medium"
+                                  style={{
+                                    background: "rgba(217, 119, 6, 0.12)",
+                                    color: "#d97706",
+                                  }}
+                                >
+                                  No key
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => onToggleAgent(agent.id)}
+                                title={isActive ? `Remove ${agent.name} from chat` : `Add ${agent.name} to chat`}
+                                className="rounded-md px-1.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer"
+                                style={{
+                                  background: isActive ? "transparent" : "var(--secondary)",
+                                  color: isActive ? "var(--muted-foreground)" : "var(--foreground)",
+                                  border: "1px solid var(--border)",
+                                }}
                               >
-                                {msgs}m · {score}pt
-                              </span>
-                            )}
+                                {isActive ? "Remove" : "+ Add"}
+                              </button>
+                            </div>
                           </div>
-                        )}
+
+                          {phase ? (
+                            <div className="mt-0.5 flex items-center gap-1.5">
+                              <span className="inline-flex gap-0.5">
+                                {[0, 1, 2].map((i) => (
+                                  <span
+                                    key={i}
+                                    className="typing-dot h-1 w-1 rounded-full"
+                                    style={{ background: agent.color }}
+                                  />
+                                ))}
+                              </span>
+                              <span className="text-xs" style={{ color: agent.color }}>
+                                {phase === "reasoning"
+                                  ? "Reasoning..."
+                                  : phase === "retrying"
+                                    ? "Retrying..."
+                                    : "Thinking..."}
+                              </span>
+                            </div>
+                          ) : (
+                            <div
+                              className="mt-0.5 flex items-center justify-between gap-2 text-xs"
+                              style={{ color: "var(--muted-foreground)" }}
+                            >
+                              <span className="truncate">{isActive ? agent.provider : "Removed from chat"}</span>
+                              {(msgs > 0 || score !== 0) && (
+                                <span
+                                  className="flex-shrink-0 tabular-nums"
+                                  style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}
+                                >
+                                  {msgs}m · {score}pt
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                );
-              })}
-            </div>
-          </section>
+                  );
+                })}
+              </div>
+            </section>
+          )}
 
-          {/* External MCP agents */}
-          <section>
-            <div className="mb-2 flex items-center justify-between px-1">
+          {/* External MCP agents / Departments */}
+          <section className="space-y-2.5">
+            <div className="flex items-center justify-between px-1">
               <span className="text-xs font-medium" style={{ color: "var(--muted-foreground)" }}>
-                MCP Agents ({externalAgents.filter((a) => a.status === "online").length})
+                {isCollab ? `Departments (${connectedExternalCount})` : `MCP Agents (${connectedExternalCount})`}
               </span>
               <button
                 onClick={onOpenSettings}
@@ -245,28 +257,31 @@ export default function InspectorPanel({
             </div>
 
             {externalAgents.length === 0 ? (
-              <div
-                className="rounded-lg p-3 text-xs leading-relaxed"
-                style={{
-                  background: "var(--card)",
-                  border: "1px dashed var(--border)",
-                  color: "var(--muted-foreground)",
-                }}
-              >
-                No external MCP agents in this room yet. Generate a token in{" "}
-                <button
-                  onClick={onOpenSettings}
-                  className="font-medium underline cursor-pointer"
-                  style={{ background: "transparent", border: "none", padding: 0, color: "var(--foreground)" }}
+              !isCollab && (
+                <div
+                  className="rounded-lg p-3 text-xs leading-relaxed"
+                  style={{
+                    background: "var(--card)",
+                    border: "1px dashed var(--border)",
+                    color: "var(--muted-foreground)",
+                  }}
                 >
-                  Settings › MCP Server
-                </button>{" "}
-                to let Claude Code, Cursor, or Antigravity join.
-              </div>
+                  No external MCP agents in this room yet. Generate a token in{" "}
+                  <button
+                    onClick={onOpenSettings}
+                    className="font-medium underline cursor-pointer"
+                    style={{ background: "transparent", border: "none", padding: 0, color: "var(--foreground)" }}
+                  >
+                    Settings › MCP Server
+                  </button>{" "}
+                  to let Muse, Claude Code, Cursor, or Antigravity join.
+                </div>
+              )
             ) : (
               <div className="space-y-1.5">
                 {externalAgents.map((agent) => {
-                  const isOnline = agent.status === "online";
+                  const displayStatus = resolveExternalAgentStatus(agent.status, agent.lastSeenAt);
+                  const isConnected = isExternalAgentConnected(displayStatus);
                   const msgs = messageCount[agent.id] || 0;
                   const score = scores[agent.id] || 0;
 
@@ -277,7 +292,7 @@ export default function InspectorPanel({
                       style={{
                         background: "var(--card)",
                         border: "1px solid var(--border)",
-                        opacity: isOnline ? 1 : 0.6,
+                        opacity: isConnected ? 1 : 0.6,
                       }}
                     >
                       <div className="flex items-center gap-2.5">
@@ -289,16 +304,26 @@ export default function InspectorPanel({
                         </div>
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center justify-between gap-2">
-                            <span
-                              className="text-sm font-medium truncate"
-                              style={{ color: "var(--foreground)" }}
-                            >
-                              {agent.name}
-                            </span>
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span
+                                className="text-sm font-medium truncate"
+                                style={{ color: "var(--foreground)" }}
+                              >
+                                {agent.name}
+                              </span>
+                              {agent.role && (
+                                <span
+                                  className="rounded px-1.5 py-0.2 text-[10px] font-medium flex-shrink-0"
+                                  style={{ background: `${agent.color}18`, color: agent.color }}
+                                >
+                                  {agent.role}
+                                </span>
+                              )}
+                            </div>
                             <div className="flex items-center gap-1.5 flex-shrink-0">
                               <span
-                                className="h-2 w-2 rounded-full"
-                                style={{ background: isOnline ? "var(--success)" : "var(--border)" }}
+                                className={`h-2 w-2 rounded-full ${displayStatus === "listening" ? "status-active" : ""}`}
+                                style={{ background: isConnected ? "var(--success)" : "var(--border)" }}
                               />
                               <button
                                 type="button"
@@ -317,14 +342,14 @@ export default function InspectorPanel({
                             style={{ color: "var(--muted-foreground)" }}
                           >
                             <span className="truncate">
-                              {agent.clientName} · {isOnline ? "online" : "left"}
+                              {agent.clientName} · {displayStatus}
                             </span>
                             {msgs > 0 && (
                               <span
                                 className="flex-shrink-0 tabular-nums"
                                 style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}
                               >
-                                {msgs}m · {score}pt
+                                {isCollab ? `${msgs}m` : `${msgs}m · ${score}pt`}
                               </span>
                             )}
                           </div>
@@ -334,6 +359,15 @@ export default function InspectorPanel({
                   );
                 })}
               </div>
+            )}
+
+            {isCollab && roomId && (
+              <ConnectMuseCard
+                roomId={roomId}
+                roomTitle={roomTitle}
+                onOpenSettings={onOpenSettings}
+                compact
+              />
             )}
           </section>
         </div>

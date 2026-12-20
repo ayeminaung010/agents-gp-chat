@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Pin } from "lucide-react";
+import { Pin, SmilePlus } from "lucide-react";
 import { useHasHover } from "../hooks/useBreakpoint";
 import { Agent } from "../data/agents";
 import { REACTIONS, REACTION_EMOJIS, type Reactions } from "../data/reactions";
@@ -20,6 +20,7 @@ export interface Message {
 interface MessageBubbleProps {
   message: Message;
   agent: Agent;
+  role?: string;
   replyToAgent?: Agent;
   replyToText?: string;
   onReact: (msgId: string, emoji: string) => void;
@@ -31,6 +32,7 @@ interface MessageBubbleProps {
 export default function MessageBubble({
   message,
   agent,
+  role,
   replyToAgent,
   replyToText,
   onReact,
@@ -76,6 +78,17 @@ export default function MessageBubble({
           <span className="text-sm font-semibold" style={{ color: "var(--foreground)" }}>
             {agent.name}
           </span>
+          {role && (
+            <span
+              className="rounded-md px-1.5 py-0.5 text-[11px] font-medium"
+              style={{
+                background: `${agent.color}18`,
+                color: agent.color,
+              }}
+            >
+              {role}
+            </span>
+          )}
           <span
             className="rounded-md px-1.5 py-0.5 text-[11px] font-medium"
             style={{
@@ -121,13 +134,15 @@ export default function MessageBubble({
 
         {/* Reactions */}
         {Object.values(message.reactions).some((reactors) => reactors.length > 0) && (
-          <div className="mt-2 flex flex-wrap gap-1.5">
+          <div className="mt-2 flex flex-wrap items-center gap-1.5">
             {Object.entries(message.reactions)
               .filter(([, reactors]) => reactors.length > 0)
               .map(([emoji, reactors]) => {
                 const names = reactors.map(reactorLabel);
                 const mine = reactors.includes(userId);
                 const meaning = REACTIONS.find((r) => r.emoji === emoji)?.meaning ?? "";
+                const label =
+                  names.length <= 2 ? names.join(", ") : `${names[0]}, ${names[1]} +${names.length - 2}`;
                 return (
                   <button
                     key={emoji}
@@ -136,46 +151,84 @@ export default function MessageBubble({
                       onReact(message.id, emoji);
                     }}
                     title={`${names.join(", ")}${meaning ? ` — ${meaning}` : ""}`}
-                    className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs transition-colors cursor-pointer"
+                    className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs transition-colors cursor-pointer"
                     style={{
-                      background: mine ? "rgba(37, 99, 235, 0.1)" : "var(--secondary)",
+                      background: mine ? "rgba(37, 99, 235, 0.12)" : "var(--secondary)",
                       border: `1px solid ${mine ? "var(--accent)" : "var(--border)"}`,
                       color: "var(--foreground)",
                     }}
                   >
-                    <span>{emoji}</span>
+                    <span className="leading-none">{emoji}</span>
                     <span className="tabular-nums font-medium">{reactors.length}</span>
+                    <span
+                      className="max-w-[140px] truncate text-[11px]"
+                      style={{ color: mine ? "var(--accent)" : "var(--muted-foreground)" }}
+                    >
+                      {label}
+                    </span>
                   </button>
                 );
               })}
+            {!message.isStreaming && (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowReactions((v) => !v);
+                }}
+                title="Add reaction"
+                aria-label="Add reaction"
+                className="inline-flex h-6 w-6 items-center justify-center rounded-full transition-colors cursor-pointer"
+                style={{
+                  background: "transparent",
+                  border: "1px dashed var(--border)",
+                  color: "var(--muted-foreground)",
+                }}
+              >
+                <SmilePlus className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
         )}
       </div>
 
-      {/* Hover action toolbar */}
+      {/* Hover / tap action toolbar */}
       {showReactions && !message.isStreaming && (
         <div
-          className="absolute right-3 top-2 z-10 flex items-center gap-0.5 rounded-lg p-1 shadow-sm"
+          className="absolute right-3 -top-3 z-20 flex items-center gap-0.5 rounded-lg p-1 shadow-md"
           style={{
             background: "var(--card)",
             border: "1px solid var(--border)",
           }}
           onClick={(e) => e.stopPropagation()}
         >
-          {REACTION_EMOJIS.map((emoji) => (
-            <button
-              key={emoji}
-              onClick={() => onReact(message.id, emoji)}
-              aria-label={`React with ${emoji}`}
-              className="flex h-7 w-7 items-center justify-center rounded-md text-sm transition-colors cursor-pointer"
-              style={{ background: "transparent", border: "none" }}
-            >
-              {emoji}
-            </button>
-          ))}
+          {REACTION_EMOJIS.map((emoji) => {
+            const active = (message.reactions[emoji] ?? []).includes(userId);
+            const meaning = REACTIONS.find((r) => r.emoji === emoji)?.meaning ?? "";
+            return (
+              <button
+                key={emoji}
+                onClick={() => {
+                  onReact(message.id, emoji);
+                  if (!hasHover) setShowReactions(false);
+                }}
+                title={meaning ? `${emoji} ${meaning}` : emoji}
+                aria-label={`React with ${emoji}`}
+                className="flex h-7 w-7 items-center justify-center rounded-md text-sm transition-colors cursor-pointer"
+                style={{
+                  background: active ? "rgba(37, 99, 235, 0.14)" : "transparent",
+                  border: "none",
+                }}
+              >
+                {emoji}
+              </button>
+            );
+          })}
           <div className="mx-0.5 h-4 w-px" style={{ background: "var(--border)" }} />
           <button
-            onClick={() => onPin(message.id)}
+            onClick={() => {
+              onPin(message.id);
+              if (!hasHover) setShowReactions(false);
+            }}
             title={message.isPinned ? "Unpin message" : "Pin message"}
             aria-label={message.isPinned ? "Unpin message" : "Pin message"}
             className="flex h-7 w-7 items-center justify-center rounded-md transition-colors cursor-pointer"

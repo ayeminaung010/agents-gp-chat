@@ -13,6 +13,8 @@ import {
   Users,
 } from "lucide-react";
 import { Topic, RANDOM_TOPICS, getRandomTopic } from "../data/topics";
+import { isExternalAgentConnected, resolveExternalAgentStatus, type RoomMode } from "../lib/collab";
+import type { ExternalAgent } from "../store/rooms";
 
 export type ReplyMode = "parallel" | "sequential";
 
@@ -22,6 +24,8 @@ export interface PanelVisibility {
 }
 
 interface TopicBarProps {
+  roomMode: RoomMode;
+  externalAgents: ExternalAgent[];
   currentTopic: Topic | null;
   isRunning: boolean;
   replyMode: ReplyMode;
@@ -29,6 +33,7 @@ interface TopicBarProps {
   activeAgentCount: number;
   mcpOnlineCount: number;
   onStart: (topic: Topic) => void;
+  onUpdateRoomTitle?: (title: string) => void;
   onResume: () => void;
   onStop: () => void;
   onShare: () => void;
@@ -38,6 +43,8 @@ interface TopicBarProps {
 }
 
 export default function TopicBar({
+  roomMode,
+  externalAgents,
   currentTopic,
   isRunning,
   replyMode,
@@ -45,6 +52,7 @@ export default function TopicBar({
   activeAgentCount,
   mcpOnlineCount,
   onStart,
+  onUpdateRoomTitle,
   onResume,
   onStop,
   onShare,
@@ -55,6 +63,25 @@ export default function TopicBar({
   const [showPicker, setShowPicker] = useState(false);
   const [customTopic, setCustomTopic] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("All");
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState("");
+
+  const isCollab = roomMode === "collab";
+  const connectedDepartments = externalAgents.filter((a) => isExternalAgentConnected(a.status));
+
+  function startEditingTitle() {
+    if (!isCollab || !onUpdateRoomTitle) return;
+    setTitleDraft(currentTopic?.title ?? "");
+    setEditingTitle(true);
+  }
+
+  function commitTitleEdit() {
+    setEditingTitle(false);
+    const trimmed = titleDraft.trim();
+    if (trimmed && trimmed !== (currentTopic?.title ?? "") && onUpdateRoomTitle) {
+      onUpdateRoomTitle(trimmed);
+    }
+  }
 
   const filteredTopics =
     selectedCategory === "All"
@@ -108,15 +135,50 @@ export default function TopicBar({
             </button>
           )}
 
-          <div className="flex items-center gap-2.5 min-w-0">
-            <h1
-              className="text-sm font-semibold truncate sm:text-[15px]"
-              style={{ color: currentTopic ? "var(--foreground)" : "var(--muted-foreground)" }}
-            >
-              {currentTopic ? currentTopic.title : "New conversation"}
-            </h1>
+          <div className="flex items-center gap-2 min-w-0">
+            {isCollab && (
+              <span
+                className="flex-shrink-0 rounded-md px-2 py-0.5 text-[11px] font-medium"
+                style={{
+                  background: "rgba(37, 99, 235, 0.12)",
+                  color: "var(--accent)",
+                }}
+              >
+                Collab
+              </span>
+            )}
 
-            {isRunning && (
+            {isCollab && editingTitle ? (
+              <input
+                type="text"
+                autoFocus
+                value={titleDraft}
+                onChange={(e) => setTitleDraft(e.target.value)}
+                onBlur={commitTitleEdit}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") commitTitleEdit();
+                  if (e.key === "Escape") setEditingTitle(false);
+                }}
+                placeholder="Room title..."
+                className="h-8 w-44 sm:w-64 rounded-lg px-2.5 text-sm font-semibold outline-none"
+                style={{
+                  background: "var(--surface)",
+                  border: "1px solid var(--accent)",
+                  color: "var(--foreground)",
+                }}
+              />
+            ) : (
+              <h1
+                onClick={isCollab ? startEditingTitle : undefined}
+                title={isCollab ? "Click to rename collab room" : undefined}
+                className={`text-sm font-semibold truncate sm:text-[15px] ${isCollab ? "cursor-pointer hover:opacity-80" : ""}`}
+                style={{ color: currentTopic ? "var(--foreground)" : "var(--muted-foreground)" }}
+              >
+                {currentTopic ? currentTopic.title : isCollab ? "Agent Collab" : "New conversation"}
+              </h1>
+            )}
+
+            {!isCollab && isRunning && (
               <span
                 className="inline-flex flex-shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium"
                 style={{
@@ -131,69 +193,102 @@ export default function TopicBar({
                 Live
               </span>
             )}
+
+            {isCollab && connectedDepartments.length > 0 && (
+              <div className="hidden md:flex items-center gap-1.5 min-w-0 overflow-hidden">
+                {connectedDepartments.slice(0, 3).map((agent) => {
+                  const status = resolveExternalAgentStatus(agent.status, agent.lastSeenAt);
+                  const label = agent.role || agent.name;
+                  return (
+                    <span
+                      key={agent.id}
+                      className="inline-flex flex-shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium"
+                      style={{
+                        background: "var(--surface)",
+                        border: "1px solid var(--border)",
+                        color: "var(--foreground)",
+                      }}
+                    >
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${status === "listening" ? "status-active" : ""}`}
+                        style={{ background: "var(--success)" }}
+                      />
+                      <span className="max-w-[96px] truncate">{label}</span>
+                      {status === "listening" && (
+                        <span style={{ color: "var(--muted-foreground)" }}>listening</span>
+                      )}
+                    </span>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
 
         {/* Right: Clean, minimal controls */}
         <div className="flex items-center gap-1.5 flex-shrink-0">
-          {isRunning ? (
-            <button
-              onClick={onStop}
-              aria-label="Stop conversation"
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors cursor-pointer sm:px-3"
-              style={{
-                background: "rgba(220, 38, 38, 0.08)",
-                color: "var(--destructive)",
-                border: "1px solid rgba(220, 38, 38, 0.25)",
-              }}
-            >
-              <Square className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Stop</span>
-            </button>
-          ) : (
-            currentTopic && (
+          {!isCollab && (
+            isRunning ? (
               <button
-                onClick={onResume}
-                aria-label="Resume conversation"
+                onClick={onStop}
+                aria-label="Stop conversation"
                 className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors cursor-pointer sm:px-3"
                 style={{
-                  background: "var(--primary)",
-                  color: "var(--primary-foreground)",
-                  border: "none",
+                  background: "rgba(220, 38, 38, 0.08)",
+                  color: "var(--destructive)",
+                  border: "1px solid rgba(220, 38, 38, 0.25)",
                 }}
               >
-                <Play className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Resume</span>
+                <Square className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Stop</span>
               </button>
+            ) : (
+              currentTopic && (
+                <button
+                  onClick={onResume}
+                  aria-label="Resume conversation"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors cursor-pointer sm:px-3"
+                  style={{
+                    background: "var(--primary)",
+                    color: "var(--primary-foreground)",
+                    border: "none",
+                  }}
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Resume</span>
+                </button>
+              )
             )
           )}
 
-          <button
-            onClick={onToggleReplyMode}
-            title={
-              replyMode === "parallel"
-                ? "Simultaneous mode: all agents respond at the same time (click for turn-by-turn)"
-                : "Turn-by-turn mode: agents respond one at a time (click for simultaneous)"
-            }
-            aria-label={`Response mode: ${replyMode}`}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors cursor-pointer"
-            style={{
-              background: replyMode === "parallel" ? "rgba(37, 99, 235, 0.08)" : "transparent",
-              color: replyMode === "parallel" ? "var(--accent)" : "var(--muted-foreground)",
-              border: `1px solid ${replyMode === "parallel" ? "rgba(37, 99, 235, 0.28)" : "var(--border)"}`,
-            }}
-          >
-            {replyMode === "parallel" ? (
-              <Layers className="h-3.5 w-3.5" />
-            ) : (
-              <ListOrdered className="h-3.5 w-3.5" />
-            )}
-            <span className="hidden md:inline">
-              {replyMode === "parallel" ? "Simultaneous" : "Turn-by-turn"}
-            </span>
-          </button>
+          {!isCollab && (
+            <button
+              onClick={onToggleReplyMode}
+              title={
+                replyMode === "parallel"
+                  ? "Simultaneous mode: all agents respond at the same time (click for turn-by-turn)"
+                  : "Turn-by-turn mode: agents respond one at a time (click for simultaneous)"
+              }
+              aria-label={`Response mode: ${replyMode}`}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors cursor-pointer"
+              style={{
+                background: replyMode === "parallel" ? "rgba(37, 99, 235, 0.08)" : "transparent",
+                color: replyMode === "parallel" ? "var(--accent)" : "var(--muted-foreground)",
+                border: `1px solid ${replyMode === "parallel" ? "rgba(37, 99, 235, 0.28)" : "var(--border)"}`,
+              }}
+            >
+              {replyMode === "parallel" ? (
+                <Layers className="h-3.5 w-3.5" />
+              ) : (
+                <ListOrdered className="h-3.5 w-3.5" />
+              )}
+              <span className="hidden md:inline">
+                {replyMode === "parallel" ? "Simultaneous" : "Turn-by-turn"}
+              </span>
+            </button>
+          )}
 
-          {currentTopic && (
+          {!isCollab && currentTopic && (
             <button
               onClick={() => setShowPicker(!showPicker)}
               aria-label="Switch or pick a topic"
@@ -238,21 +333,27 @@ export default function TopicBar({
             }}
           >
             <Users className="h-3.5 w-3.5" />
-            <span>{activeAgentCount}</span>
-            {mcpOnlineCount > 0 && (
-              <span
-                className="rounded-full px-1.5 py-0.2 text-[10px] font-medium"
-                style={{ background: "rgba(37, 99, 235, 0.12)", color: "var(--accent)" }}
-              >
-                +{mcpOnlineCount} MCP
-              </span>
+            {isCollab ? (
+              <span>{connectedDepartments.length}</span>
+            ) : (
+              <>
+                <span>{activeAgentCount}</span>
+                {mcpOnlineCount > 0 && (
+                  <span
+                    className="rounded-full px-1.5 py-0.2 text-[10px] font-medium"
+                    style={{ background: "rgba(37, 99, 235, 0.12)", color: "var(--accent)" }}
+                  >
+                    +{mcpOnlineCount} MCP
+                  </span>
+                )}
+              </>
             )}
           </button>
         </div>
       </div>
 
-      {/* Topic switcher popover (only when triggered from an active room) */}
-      {showPicker && (
+      {/* Topic switcher popover (only when triggered from an active debate room) */}
+      {!isCollab && showPicker && (
         <>
           <div
             className="fixed inset-0 z-40"

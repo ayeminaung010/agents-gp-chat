@@ -11,8 +11,10 @@ import {
   Square,
   Sun,
   Trash2,
+  Users,
 } from "lucide-react";
 import { Room } from "../App";
+import { isExternalAgentConnected } from "../lib/collab";
 import { User } from "../store/auth";
 
 interface RoomsPanelProps {
@@ -24,6 +26,7 @@ interface RoomsPanelProps {
   onOpenSettings: () => void;
   onSelectRoom: (id: string) => void;
   onCreateRoom: () => void;
+  onCreateCollabRoom: () => void;
   onDeleteRoom: (id: string) => void;
   onStopRoom: (id: string) => void;
   onResumeRoom: (room: Room) => void;
@@ -39,6 +42,7 @@ export default function RoomsPanel({
   onOpenSettings,
   onSelectRoom,
   onCreateRoom,
+  onCreateCollabRoom,
   onDeleteRoom,
   onStopRoom,
   onResumeRoom,
@@ -79,19 +83,31 @@ export default function RoomsPanel({
         </button>
       </div>
 
-      {/* Primary action */}
-      <div className="px-3 pb-3">
+      {/* Primary actions */}
+      <div className="grid grid-cols-2 gap-1.5 px-3 pb-3">
         <button
           onClick={onCreateRoom}
-          className="flex w-full items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-medium transition-colors cursor-pointer"
+          className="flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-medium transition-colors cursor-pointer"
           style={{
             background: "var(--card)",
             color: "var(--foreground)",
             border: "1px solid var(--border)",
           }}
         >
-          <Plus className="h-4 w-4" />
-          New chat
+          <Plus className="h-3.5 w-3.5" />
+          New Debate
+        </button>
+        <button
+          onClick={onCreateCollabRoom}
+          className="flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-medium transition-colors cursor-pointer"
+          style={{
+            background: "rgba(37, 99, 235, 0.08)",
+            color: "var(--accent)",
+            border: "1px solid rgba(37, 99, 235, 0.28)",
+          }}
+        >
+          <Users className="h-3.5 w-3.5" />
+          New Collab
         </button>
       </div>
 
@@ -117,7 +133,8 @@ export default function RoomsPanel({
               const isHovered = hoveredId === room.id;
               const isConfirming = confirmDelete === room.id;
               const msgCount = room.messages.filter((m) => m.agentId !== "__system__").length;
-              const mcpOnline = room.externalAgents.filter((a) => a.status === "online").length;
+              const isCollab = room.mode === "collab";
+              const mcpOnline = room.externalAgents.filter((a) => isExternalAgentConnected(a.status)).length;
 
               return (
                 <div
@@ -138,12 +155,23 @@ export default function RoomsPanel({
                     style={{ background: "transparent", border: "none" }}
                   >
                     <div className="flex items-center gap-2 min-w-0">
-                      {room.isRunning && (
+                      {!isCollab && room.isRunning && (
                         <span
                           className="h-2 w-2 rounded-full flex-shrink-0 status-active"
                           style={{ background: "var(--success)" }}
                           aria-label="Running"
                         />
+                      )}
+                      {isCollab && (
+                        <span
+                          className="rounded px-1.5 py-0.2 text-[10px] font-medium flex-shrink-0"
+                          style={{
+                            background: "rgba(37, 99, 235, 0.12)",
+                            color: "var(--accent)",
+                          }}
+                        >
+                          Collab
+                        </span>
                       )}
                       <span
                         className="text-sm truncate flex-1"
@@ -152,7 +180,7 @@ export default function RoomsPanel({
                           fontWeight: isActive ? 500 : 400,
                         }}
                       >
-                        {room.topic ? room.topic.title : "Untitled chat"}
+                        {room.topic ? room.topic.title : isCollab ? "Agent Collab" : "Untitled chat"}
                       </span>
                       {room.unread > 0 && !isActive && (
                         <span
@@ -174,7 +202,9 @@ export default function RoomsPanel({
                       {mcpOnline > 0 && (
                         <>
                           <span>·</span>
-                          <span style={{ color: "var(--accent)" }}>{mcpOnline} MCP</span>
+                          <span style={{ color: "var(--accent)" }}>
+                            {mcpOnline} {isCollab ? "dept" : "MCP"}
+                          </span>
                         </>
                       )}
                     </div>
@@ -185,35 +215,37 @@ export default function RoomsPanel({
                       className="flex items-center justify-end gap-1 px-2 pb-1.5"
                       onClick={(e) => e.stopPropagation()}
                     >
-                      {room.isRunning ? (
-                        <button
-                          onClick={() => onStopRoom(room.id)}
-                          aria-label="Stop conversation"
-                          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors cursor-pointer"
-                          style={{
-                            background: "transparent",
-                            color: "var(--destructive)",
-                            border: "1px solid var(--border)",
-                          }}
-                        >
-                          <Square className="h-3 w-3" />
-                          Stop
-                        </button>
-                      ) : room.topic ? (
-                        <button
-                          onClick={() => onResumeRoom(room)}
-                          aria-label="Start conversation"
-                          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors cursor-pointer"
-                          style={{
-                            background: "transparent",
-                            color: "var(--foreground)",
-                            border: "1px solid var(--border)",
-                          }}
-                        >
-                          <Play className="h-3 w-3" />
-                          Run
-                        </button>
-                      ) : null}
+                      {!isCollab && (
+                        room.isRunning ? (
+                          <button
+                            onClick={() => onStopRoom(room.id)}
+                            aria-label="Stop conversation"
+                            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors cursor-pointer"
+                            style={{
+                              background: "transparent",
+                              color: "var(--destructive)",
+                              border: "1px solid var(--border)",
+                            }}
+                          >
+                            <Square className="h-3 w-3" />
+                            Stop
+                          </button>
+                        ) : room.topic ? (
+                          <button
+                            onClick={() => onResumeRoom(room)}
+                            aria-label="Start conversation"
+                            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors cursor-pointer"
+                            style={{
+                              background: "transparent",
+                              color: "var(--foreground)",
+                              border: "1px solid var(--border)",
+                            }}
+                          >
+                            <Play className="h-3 w-3" />
+                            Run
+                          </button>
+                        ) : null
+                      )}
 
                       {isConfirming ? (
                         <button

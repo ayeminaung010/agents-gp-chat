@@ -1,6 +1,7 @@
 "use client";
 
 import { Agent, PROVIDER_COLORS } from "../data/agents";
+import { isExternalAgentConnected } from "../lib/collab";
 import { User } from "../store/auth";
 import type { ExternalAgent } from "../store/rooms";
 import type { TurnPhase } from "../App";
@@ -31,7 +32,7 @@ export default function Sidebar({
   onCollapse,
 }: SidebarProps) {
   const maxScore = Math.max(...Object.values(scores), 1);
-  const onlineExternalCount = externalAgents.filter((a) => a.status === "online").length;
+  const onlineExternalCount = externalAgents.filter((a) => isExternalAgentConnected(a.status)).length;
 
   return (
     <aside
@@ -221,7 +222,7 @@ export default function Sidebar({
               <span style={{ fontSize: 10, opacity: 0.7 }}>{onlineExternalCount} online</span>
             </div>
             {externalAgents.map((agent) => {
-              const isOnline = agent.status === "online";
+              const isOnline = isExternalAgentConnected(agent.status);
               const msgs = messageCount[agent.id] || 0;
               const score = scores[agent.id] || 0;
               const scorePct = maxScore > 0 ? (score / maxScore) * 100 : 0;
